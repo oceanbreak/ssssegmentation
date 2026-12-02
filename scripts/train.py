@@ -99,6 +99,8 @@ def train(model, train_loader, val_loader, device, epochs, lr, run_dir):
     optimizer = torch.optim.Adam(model.parameters(), lr=lr)
     history = []
     best_val_loss = math.inf
+    best_macro_dice = -math.inf
+    best_epochs = {}
 
     with (run_dir / "history.csv").open("w", newline="", encoding="utf-8") as file:
         writer = csv.DictWriter(file, fieldnames=["epoch", "train_loss", "val_loss", "macro_dice", "macro_iou"])
@@ -123,16 +125,25 @@ def train(model, train_loader, val_loader, device, epochs, lr, run_dir):
 
             if val_loss < best_val_loss:
                 best_val_loss = val_loss
+                best_epochs["best_loss_epoch"] = epoch
                 torch.save(model.state_dict(), run_dir / "best.pt")
                 best_metrics = {"epoch": epoch, "train_loss": train_loss, "val_loss": val_loss, **metrics}
                 (run_dir / "best_metrics.json").write_text(
                     json.dumps(best_metrics, indent=2, allow_nan=False) + "\n", encoding="utf-8"
                 )
 
+            if metrics["macro_dice"] > best_macro_dice:
+                best_macro_dice = metrics["macro_dice"]
+                best_epochs["best_dice_epoch"] = epoch
+                torch.save(model.state_dict(), run_dir / "best_dice.pt")
+
             save_epoch_plot(history, ("train_loss", "val_loss"), "CrossEntropyLoss", run_dir / "loss.png")
             save_epoch_plot(history, ("macro_dice", "macro_iou"), "Score", run_dir / "metrics.png")
 
     torch.save(model.state_dict(), run_dir / "last.pt")
+    (run_dir / "best_epochs.json").write_text(
+        json.dumps(best_epochs, indent=2) + "\n", encoding="utf-8"
+    )
     model.load_state_dict(torch.load(run_dir / "best.pt", map_location=device, weights_only=True))
     model.eval()
     image, mask = val_loader.dataset[0]

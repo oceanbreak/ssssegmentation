@@ -63,6 +63,7 @@ def test_saves_history_plots_and_best_checkpoint_without_replacing_ties(tmp_path
     model = nn.Conv2d(1, 5, kernel_size=1)
     loader = make_loader()
     val_losses = iter((0.8, 0.5, 0.5))
+    dice_scores = iter((0.5, 0.6, 0.7))
     trained_epochs = iter((1, 2, 3))
 
     def fixed_epoch(model, loader, device, description, optimizer=None):
@@ -72,7 +73,7 @@ def test_saves_history_plots_and_best_checkpoint_without_replacing_ties(tmp_path
                 model.bias.zero_()
                 model.bias[epoch] = 1
             return 1.0, None
-        return next(val_losses), {"macro_dice": 0.5, "macro_iou": 0.4, "per_class": {}}
+        return next(val_losses), {"macro_dice": next(dice_scores), "macro_iou": 0.4, "per_class": {}}
 
     save_prediction = train.save_prediction
 
@@ -93,6 +94,11 @@ def test_saves_history_plots_and_best_checkpoint_without_replacing_ties(tmp_path
     last = torch.load(tmp_path / "last.pt", weights_only=True)
     assert best["bias"].argmax().item() == 2
     assert last["bias"].argmax().item() == 3
+    best_dice = torch.load(tmp_path / "best_dice.pt", weights_only=True)
+    assert best_dice["bias"].argmax().item() == 3
+    assert json.loads((tmp_path / "best_epochs.json").read_text()) == {
+        "best_loss_epoch": 2, "best_dice_epoch": 3,
+    }
     assert json.loads((tmp_path / "best_metrics.json").read_text())["epoch"] == 2
     for filename in ("loss.png", "metrics.png", "prediction.png"):
         with Image.open(tmp_path / filename) as figure:
