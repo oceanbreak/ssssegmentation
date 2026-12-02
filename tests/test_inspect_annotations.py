@@ -1,6 +1,12 @@
 import numpy as np
+from PIL import Image
 
-from scripts.inspect_annotations import REPO_ROOT, annotation_statistics, load_paths
+from scripts.inspect_annotations import (
+    REPO_ROOT,
+    annotation_statistics,
+    load_paths,
+    load_sonar_image,
+)
 from sonar_segmentation.datasets.masks import merge_class_masks
 
 
@@ -41,3 +47,14 @@ inspection_root = "outputs/inspection"
         absolute_mask_root,
         REPO_ROOT / "outputs/inspection",
     )
+
+
+def test_load_sonar_image_keeps_first_channel(tmp_path):
+    pixels = np.array([[[0, 100, 200, 255], [42, 0, 90, 0]]], dtype=np.uint8)
+    path = tmp_path / "01.png"
+    Image.fromarray(pixels).save(path)
+
+    image = load_sonar_image(path)
+
+    np.testing.assert_array_equal(image, [[0, 42]])
+    assert image.dtype == pixels.dtype

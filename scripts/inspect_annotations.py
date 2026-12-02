@@ -10,9 +10,9 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.colors import BoundaryNorm, ListedColormap
 from matplotlib.patches import Patch
-from PIL import Image
 
 from sonar_segmentation.datasets.mask_io import load_class_masks
+from sonar_segmentation.datasets.mask_io import load_png_first_channel as load_sonar_image
 from sonar_segmentation.datasets.masks import merge_class_masks
 
 
@@ -31,21 +31,6 @@ def load_paths(config_path: Path) -> tuple[Path, Path, Path]:
         REPO_ROOT / config["dataset"]["mask_root"],
         REPO_ROOT / config["outputs"]["inspection_root"],
     )
-
-
-def load_sonar_image(path: Path) -> np.ndarray:
-    with Image.open(path) as image:
-        pixels = np.array(image)
-
-    if pixels.ndim == 3 and pixels.shape[2] == 3:
-        red, green, blue = pixels[:, :, 0], pixels[:, :, 1], pixels[:, :, 2]
-        if not np.array_equal(red, green) or not np.array_equal(red, blue):
-            raise ValueError(f"RGB channels differ in sonar image: {path}")
-        pixels = red
-
-    if pixels.ndim != 2:
-        raise ValueError(f"Expected a single-channel or RGB sonar image: {path}")
-    return pixels
 
 
 def annotation_statistics(
