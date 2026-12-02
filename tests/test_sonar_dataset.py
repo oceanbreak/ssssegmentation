@@ -87,3 +87,62 @@ def test_rejects_mismatched_mask_shape(dataset_paths):
 
     with pytest.raises(ValueError, match="does not match mask shape"):
         SonarSegmentationDataset(*dataset_paths, ["01.png"], patch_height=2)
+
+
+def test_selected_patches_match_original_dataset_in_record_order(dataset_paths, monkeypatch):
+    from sonar_segmentation.datasets import sonar_dataset
+
+    write_example(dataset_paths, "01.png", np.arange(15, dtype=np.uint8).reshape(5, 3))
+    write_example(dataset_paths, "03.png", np.full((2, 3), 255, dtype=np.uint8))
+    full_01 = SonarSegmentationDataset(*dataset_paths, ["01.png"], patch_height=2)
+    full_03 = SonarSegmentationDataset(*dataset_paths, ["03.png"], patch_height=2)
+    records = [
+        {"image_name": "01.png", "patch_index": 1, "y_start": 2, "y_end": 4},
+        {"image_name": "03.png", "patch_index": 0, "y_start": 0, "y_end": 2},
+        {"image_name": "01.png", "patch_index": 0, "y_start": 0, "y_end": 2},
+    ]
+
+    image_loads, mask_loads = [], []
+    load_image, load_masks = sonar_dataset.load_png_first_channel, sonar_dataset.load_class_masks
+
+    def track_image(path):
+        image_loads.append(path.name)
+        return load_image(path)
+
+    def track_masks(root, name):
+        mask_loads.append(name)
+        return load_masks(root, name)
+
+    monkeypatch.setattr(sonar_dataset, "load_png_first_channel", track_image)
+    monkeypatch.setattr(sonar_dataset, "load_class_masks", track_masks)
+    selected = SonarSegmentationDataset(*dataset_paths, patch_height=2, patch_records=records)
+
+    assert len(selected) == 3
+    assert image_loads == mask_loads == ["01.png", "03.png"]
+    for index, (expected_image, expected_mask) in enumerate((full_01[1], full_03[0], full_01[0])):
+        assert selected.patch_metadata(index) == records[index]
+        image, mask = selected[index]
+        assert image.shape == (1, 2, 3) and image.dtype == torch.float32
+        assert mask.shape == (2, 3) and mask.dtype == torch.int64
+        assert torch.equal(image, expected_image)
+        assert torch.equal(mask, expected_mask)
+
+
+@pytest.mark.parametrize(
+    ("indices", "message"),
+    [
+        ([(1, 0, 2)], "Inconsistent patch coordinates"),
+        ([(0, 0, 3)], "Inconsistent patch coordinates"),
+        ([(0, 0, 2), (0, 0, 2)], "Duplicate patch record"),
+        ([(2, 4, 6)], "outside image"),
+    ],
+)
+def test_selected_patches_reject_invalid_records(dataset_paths, indices, message):
+    write_example(dataset_paths, "01.png", np.zeros((5, 3), dtype=np.uint8))
+    records = [
+        {"image_name": "01.png", "patch_index": index, "y_start": start, "y_end": end}
+        for index, start, end in indices
+    ]
+
+    with pytest.raises(ValueError, match=message):
+        SonarSegmentationDataset(*dataset_paths, patch_height=2, patch_records=records)
