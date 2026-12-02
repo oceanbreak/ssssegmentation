@@ -1,0 +1,6 @@
+[dataset]
+image_root = "/absolute/path/to/images"
+mask_root = "/absolute/path/to/mask"
+
+[outputs]
+inspection_root = "outputs"
