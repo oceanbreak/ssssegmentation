@@ -23,7 +23,7 @@ class UNet(nn.Module):
     """Four-level U-Net that returns one logit per class and pixel."""
 
     def __init__(
-        self, in_channels: int = 1, num_classes: int = 6, base_channels: int = 16
+        self, in_channels: int = 1, num_classes: int = 5, base_channels: int = 16
     ) -> None:
         super().__init__()
         c1, c2, c3, c4, c5 = [base_channels * 2**level for level in range(5)]

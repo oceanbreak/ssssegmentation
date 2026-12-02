@@ -5,6 +5,7 @@ import torch
 from torch import nn
 
 from sonar_segmentation.datasets.sonar_dataset import SonarSegmentationDataset
+from sonar_segmentation.evaluation.metrics import IGNORE_INDEX, NUM_CLASSES
 from sonar_segmentation.models.unet import UNet
 
 if __package__:
@@ -53,10 +54,12 @@ def main() -> None:
         if not 0 <= args.patch_index < len(dataset):
             raise ValueError(f"Patch index {args.patch_index} is out of range. Available patches: {len(dataset)}.")
         image, mask = dataset[args.patch_index]
+        if not (mask != IGNORE_INDEX).any():
+            parser.exit(1, f"Selected patch has no trainable pixels (ignore_index={IGNORE_INDEX}).\n")
 
         images = image.unsqueeze(0).to(device)
         masks = mask.unsqueeze(0).to(device)
-        model = UNet(base_channels=args.base_channels).to(device)
+        model = UNet(num_classes=NUM_CLASSES, base_channels=args.base_channels).to(device)
         optimizer = torch.optim.Adam(model.parameters())
 
         if device.type == "cuda":
@@ -67,9 +70,10 @@ def main() -> None:
             torch.cuda.reset_peak_memory_stats(device)
 
         logits = model(images)
-        if logits.shape != (1, 6, 512, 2400):
-            raise ValueError(f"Expected logits shape (1, 6, 512, 2400), got {tuple(logits.shape)}.")
-        loss = nn.CrossEntropyLoss()(logits, masks)
+        expected_shape = (1, NUM_CLASSES, 512, 2400)
+        if logits.shape != expected_shape:
+            raise ValueError(f"Expected logits shape {expected_shape}, got {tuple(logits.shape)}.")
+        loss = nn.CrossEntropyLoss(ignore_index=IGNORE_INDEX)(logits, masks)
         loss.backward()
         optimizer.step()
 

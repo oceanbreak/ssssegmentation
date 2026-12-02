@@ -10,7 +10,7 @@ def test_default_unet_preserves_input_resolution():
     with torch.no_grad():
         logits = model(torch.rand(1, 1, 64, 64))
 
-    assert logits.shape == (1, 6, 64, 64)
+    assert logits.shape == (1, 5, 64, 64)
 
 
 def test_unet_returns_raw_logits_with_configurable_channels():
@@ -29,12 +29,22 @@ def test_unet_returns_raw_logits_with_configurable_channels():
 def test_unet_backward_produces_finite_gradients():
     model = UNet(base_channels=4)
     images = torch.rand(1, 1, 32, 32)
-    masks = torch.randint(0, 6, (1, 32, 32))
+    masks = torch.randint(0, 5, (1, 32, 32))
+    masks[0, 0, 0] = 5
 
-    loss = nn.CrossEntropyLoss()(model(images), masks)
+    loss = nn.CrossEntropyLoss(ignore_index=5)(model(images), masks)
     loss.backward()
 
     assert torch.isfinite(loss)
     for parameter in model.parameters():
         assert parameter.grad is not None
         assert torch.isfinite(parameter.grad).all()
+
+
+def test_unet_supports_explicit_six_class_model():
+    model = UNet(num_classes=6, base_channels=4)
+
+    with torch.inference_mode():
+        logits = model(torch.zeros(1, 1, 32, 32))
+
+    assert logits.shape == (1, 6, 32, 32)

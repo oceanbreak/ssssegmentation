@@ -21,6 +21,7 @@ from torch import nn
 from tqdm import tqdm
 
 from sonar_segmentation.datasets.sonar_dataset import SonarSegmentationDataset
+from sonar_segmentation.evaluation.metrics import IGNORE_INDEX, NUM_CLASSES, segmentation_metrics
 from sonar_segmentation.models.unet import UNet
 
 if __package__:
@@ -50,8 +51,11 @@ def train_patch(
     lr: float,
     run_dir: Path,
 ) -> list[float]:
+    if not (masks != IGNORE_INDEX).any():
+        raise ValueError(f"Selected patch has no trainable pixels (ignore_index={IGNORE_INDEX}).")
+
     optimizer = torch.optim.Adam(model.parameters(), lr=lr)
-    criterion = nn.CrossEntropyLoss()
+    criterion = nn.CrossEntropyLoss(ignore_index=IGNORE_INDEX)
     losses = []
     model.train()
 
@@ -142,7 +146,7 @@ def main() -> None:
     image, mask = dataset[args.patch_index]
     images = image.unsqueeze(0).to(device)
     masks = mask.unsqueeze(0).to(device)
-    model = UNet(in_channels=1, num_classes=len(CLASS_NAMES), base_channels=args.base_channels).to(device)
+    model = UNet(in_channels=1, num_classes=NUM_CLASSES, base_channels=args.base_channels).to(device)
 
     output_root = REPO_ROOT / "outputs" / "overfit"
     output_root.mkdir(parents=True, exist_ok=True)
@@ -154,6 +158,8 @@ def main() -> None:
     config = vars(args) | {
         "config": str(args.config.resolve()),
         "batch_size": 1,
+        "num_classes": NUM_CLASSES,
+        "ignore_index": IGNORE_INDEX,
         "torch_version": torch.__version__,
         "cuda_version": torch.version.cuda,
     }
@@ -171,6 +177,10 @@ def main() -> None:
     with torch.inference_mode():
         prediction = model(images).argmax(dim=1)[0].cpu().numpy()
     ground_truth = mask.numpy()
+    metrics = segmentation_metrics(prediction, ground_truth)
+    (run_dir / "metrics.json").write_text(
+        json.dumps(metrics, indent=2, allow_nan=False) + "\n", encoding="utf-8"
+    )
     save_prediction(image[0].numpy(), ground_truth, prediction, run_dir / "prediction.png")
 
     print(f"Completed steps: {len(losses)}")
@@ -181,7 +191,15 @@ def main() -> None:
     prediction_counts = np.bincount(prediction.ravel(), minlength=len(CLASS_NAMES))
     for class_id, name in enumerate(CLASS_NAMES):
         print(f"{class_id} — {name}: ground truth {truth_counts[class_id]}, prediction {prediction_counts[class_id]}")
-    for filename in ("loss.csv", "loss.png", "model.pt", "prediction.png", "run_config.json"):
+    for class_id, scores in metrics["per_class"].items():
+        name = CLASS_NAMES[int(class_id)]
+        if scores["dice"] is None:
+            print(f"{class_id} — {name}: Dice n/a, IoU n/a")
+        else:
+            print(f"{class_id} — {name}: Dice {scores['dice']:.4f}, IoU {scores['iou']:.4f}")
+    print(f"Macro Dice: {metrics['macro_dice']:.4f}; macro IoU: {metrics['macro_iou']:.4f}")
+    print(f"Ignored pixels (other): {metrics['ignored_pixels']}")
+    for filename in ("loss.csv", "loss.png", "model.pt", "prediction.png", "run_config.json", "metrics.json"):
         print(run_dir / filename)
 
 
