@@ -15,8 +15,10 @@ else:
 
 def inspect_dataset(label, dataset, records, patch_height):
     actual = [dataset.patch_metadata(index) for index in range(len(dataset))]
-    expected = [{field: record[field] for field in fields} for record in records]
-    if actual != records:
+    fields = ("image_name", "patch_index", "y_start", "y_end")
+    actual_metadata = [tuple(record[field] for field in fields) for record in actual]
+    expected_metadata = [tuple(record[field] for field in fields) for record in records]
+    if actual_metadata != expected_metadata:
         raise ValueError(f"{label} Dataset metadata or counts do not match the split JSON.")
 
     print(f"{label}: {len(dataset)} patches")
