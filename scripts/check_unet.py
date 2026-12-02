@@ -13,13 +13,21 @@ else:
     from inspect_annotations import load_paths
 
 
-def print_cuda_memory(device: torch.device) -> None:
+def print_cuda_memory(
+    device: torch.device, baseline_allocated: int, baseline_reserved: int
+) -> None:
     mib = 1024**2
     properties = torch.cuda.get_device_properties(device)
     print(f"GPU: {properties.name}")
     print(f"Total VRAM: {properties.total_memory / mib:.1f} MiB")
-    print(f"Peak memory allocated: {torch.cuda.max_memory_allocated(device) / mib:.1f} MiB")
-    print(f"Peak memory reserved: {torch.cuda.max_memory_reserved(device) / mib:.1f} MiB")
+    peak_allocated = torch.cuda.max_memory_allocated(device)
+    peak_reserved = torch.cuda.max_memory_reserved(device)
+    print(f"Before step allocated: {baseline_allocated / mib:.1f} MiB")
+    print(f"Before step reserved: {baseline_reserved / mib:.1f} MiB")
+    print(f"Peak memory allocated: {peak_allocated / mib:.1f} MiB")
+    print(f"Peak memory reserved: {peak_reserved / mib:.1f} MiB")
+    print(f"Peak allocated above baseline: {(peak_allocated - baseline_allocated) / mib:.1f} MiB")
+    print(f"Peak reserved above baseline: {(peak_reserved - baseline_reserved) / mib:.1f} MiB")
     print(f"Current memory allocated: {torch.cuda.memory_allocated(device) / mib:.1f} MiB")
     print("PyTorch memory counters exclude CUDA context overhead and other processes.")
 
@@ -46,12 +54,17 @@ def main() -> None:
             raise ValueError(f"Patch index {args.patch_index} is out of range. Available patches: {len(dataset)}.")
         image, mask = dataset[args.patch_index]
 
-        if device.type == "cuda":
-            torch.cuda.reset_peak_memory_stats(device)
         images = image.unsqueeze(0).to(device)
         masks = mask.unsqueeze(0).to(device)
         model = UNet(base_channels=args.base_channels).to(device)
         optimizer = torch.optim.Adam(model.parameters())
+
+        if device.type == "cuda":
+            # The transfers above initialize CUDA on the device used by this step.
+            device = images.device
+            baseline_allocated = torch.cuda.memory_allocated(device)
+            baseline_reserved = torch.cuda.memory_reserved(device)
+            torch.cuda.reset_peak_memory_stats(device)
 
         logits = model(images)
         if logits.shape != (1, 6, 512, 2400):
@@ -67,15 +80,13 @@ def main() -> None:
         print(f"Loss: {loss.item():.6f}")
         print(f"Model parameters: {sum(parameter.numel() for parameter in model.parameters()):,}")
         if device.type == "cuda":
-            print_cuda_memory(device)
+            print_cuda_memory(device, baseline_allocated, baseline_reserved)
     except torch.cuda.OutOfMemoryError as error:
         parser.exit(
             1,
             f"CUDA out of memory on {args.device} (batch size 1, patch 512×2400, "
             f"base channels {args.base_channels}): {error}\n",
         )
-    except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
-        parser.exit(1, f"Error: {error}\n")
 
 
 if __name__ == "__main__":
