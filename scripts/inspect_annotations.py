@@ -57,7 +57,7 @@ def save_inspection(image: np.ndarray, merged_mask: np.ndarray, output: Path) ->
     ]
 
     output.parent.mkdir(parents=True, exist_ok=True)
-    fig, axes = plt.subplots(3, 1, figsize=(12, 9))
+    fig, axes = plt.subplots(1, 3, figsize=(16, 12))
     try:
         axes[0].imshow(image, cmap="gray", origin="upper")
         axes[1].imshow(merged_mask, cmap=palette, norm=norm, origin="upper", interpolation="nearest")
