@@ -7,7 +7,7 @@ name = "sonar-segmentation"
 version = "0.1.0"
 description = "Semantic segmentation experiments for side-scan sonar imagery"
 readme = "README.md"
-dependencies = ["numpy", "Pillow", "matplotlib", "torch"]
+dependencies = ["numpy", "Pillow", "matplotlib", "torch", "tqdm"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
