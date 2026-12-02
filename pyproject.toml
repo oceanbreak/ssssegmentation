@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sonar-segmentation"
+version = "0.1.0"
+description = "Semantic segmentation experiments for side-scan sonar imagery"
+readme = "README.md"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+namespaces = false

@@ -1,0 +1,28 @@
+# Данные и результаты экспериментов
+/data/*
+!/data/.gitkeep
+/outputs/*
+!/outputs/.gitkeep
+
+# Веса и контрольные точки моделей
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.onnx
+
+# Виртуальные окружения
+.venv/
+venv/
+env/
+ENV/
+
+# Кеши и артефакты сборки Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
