@@ -1,0 +1,321 @@
+{
+  "image_names": [
+    "01.png",
+    "03.png"
+  ],
+  "patch_height": 512,
+  "train_ratio": 0.75,
+  "gap_patches": 1,
+  "train": [
+    {
+      "image_name": "01.png",
+      "patch_index": 0,
+      "y_start": 0,
+      "y_end": 512
+    },
+    {
+      "image_name": "01.png",
+      "patch_index": 1,
+      "y_start": 512,
+      "y_end": 1024
+    },
+    {
+      "image_name": "01.png",
+      "patch_index": 2,
+      "y_start": 1024,
+      "y_end": 1536
+    },
+    {
+      "image_name": "01.png",
+      "patch_index": 3,
+      "y_start": 1536,
+      "y_end": 2048
+    },
+    {
+      "image_name": "01.png",
+      "patch_index": 4,
+      "y_start": 2048,
+      "y_end": 2560
+    },
+    {
+      "image_name": "01.png",
+      "patch_index": 5,
+      "y_start": 2560,
+      "y_end": 3072
+    },
+    {
+      "image_name": "01.png",
+      "patch_index": 6,
+      "y_start": 3072,
+      "y_end": 3584
+    },
+    {
+      "image_name": "01.png",
+      "patch_index": 7,
+      "y_start": 3584,
+      "y_end": 4096
+    },
+    {
+      "image_name": "01.png",
+      "patch_index": 8,
+      "y_start": 4096,
+      "y_end": 4608
+    },
+    {
+      "image_name": "01.png",
+      "patch_index": 9,
+      "y_start": 4608,
+      "y_end": 5120
+    },
+    {
+      "image_name": "01.png",
+      "patch_index": 10,
+      "y_start": 5120,
+      "y_end": 5632
+    },
+    {
+      "image_name": "01.png",
+      "patch_index": 11,
+      "y_start": 5632,
+      "y_end": 6144
+    },
+    {
+      "image_name": "01.png",
+      "patch_index": 12,
+      "y_start": 6144,
+      "y_end": 6656
+    },
+    {
+      "image_name": "01.png",
+      "patch_index": 13,
+      "y_start": 6656,
+      "y_end": 7168
+    },
+    {
+      "image_name": "01.png",
+      "patch_index": 14,
+      "y_start": 7168,
+      "y_end": 7680
+    },
+    {
+      "image_name": "01.png",
+      "patch_index": 15,
+      "y_start": 7680,
+      "y_end": 8192
+    },
+    {
+      "image_name": "01.png",
+      "patch_index": 16,
+      "y_start": 8192,
+      "y_end": 8704
+    },
+    {
+      "image_name": "01.png",
+      "patch_index": 17,
+      "y_start": 8704,
+      "y_end": 9216
+    },
+    {
+      "image_name": "01.png",
+      "patch_index": 18,
+      "y_start": 9216,
+      "y_end": 9728
+    },
+    {
+      "image_name": "01.png",
+      "patch_index": 19,
+      "y_start": 9728,
+      "y_end": 10240
+    },
+    {
+      "image_name": "01.png",
+      "patch_index": 20,
+      "y_start": 10240,
+      "y_end": 10752
+    },
+    {
+      "image_name": "01.png",
+      "patch_index": 21,
+      "y_start": 10752,
+      "y_end": 11264
+    },
+    {
+      "image_name": "01.png",
+      "patch_index": 22,
+      "y_start": 11264,
+      "y_end": 11776
+    },
+    {
+      "image_name": "01.png",
+      "patch_index": 23,
+      "y_start": 11776,
+      "y_end": 12288
+    },
+    {
+      "image_name": "01.png",
+      "patch_index": 24,
+      "y_start": 12288,
+      "y_end": 12800
+    },
+    {
+      "image_name": "01.png",
+      "patch_index": 25,
+      "y_start": 12800,
+      "y_end": 13312
+    },
+    {
+      "image_name": "01.png",
+      "patch_index": 26,
+      "y_start": 13312,
+      "y_end": 13824
+    },
+    {
+      "image_name": "01.png",
+      "patch_index": 27,
+      "y_start": 13824,
+      "y_end": 14336
+    },
+    {
+      "image_name": "01.png",
+      "patch_index": 28,
+      "y_start": 14336,
+      "y_end": 14848
+    },
+    {
+      "image_name": "01.png",
+      "patch_index": 29,
+      "y_start": 14848,
+      "y_end": 15360
+    },
+    {
+      "image_name": "03.png",
+      "patch_index": 0,
+      "y_start": 0,
+      "y_end": 512
+    },
+    {
+      "image_name": "03.png",
+      "patch_index": 1,
+      "y_start": 512,
+      "y_end": 1024
+    },
+    {
+      "image_name": "03.png",
+      "patch_index": 2,
+      "y_start": 1024,
+      "y_end": 1536
+    },
+    {
+      "image_name": "03.png",
+      "patch_index": 3,
+      "y_start": 1536,
+      "y_end": 2048
+    },
+    {
+      "image_name": "03.png",
+      "patch_index": 4,
+      "y_start": 2048,
+      "y_end": 2560
+    },
+    {
+      "image_name": "03.png",
+      "patch_index": 5,
+      "y_start": 2560,
+      "y_end": 3072
+    },
+    {
+      "image_name": "03.png",
+      "patch_index": 6,
+      "y_start": 3072,
+      "y_end": 3584
+    },
+    {
+      "image_name": "03.png",
+      "patch_index": 7,
+      "y_start": 3584,
+      "y_end": 4096
+    }
+  ],
+  "gap": [
+    {
+      "image_name": "01.png",
+      "patch_index": 30,
+      "y_start": 15360,
+      "y_end": 15872
+    },
+    {
+      "image_name": "03.png",
+      "patch_index": 8,
+      "y_start": 4096,
+      "y_end": 4608
+    }
+  ],
+  "validation": [
+    {
+      "image_name": "01.png",
+      "patch_index": 31,
+      "y_start": 15872,
+      "y_end": 16384
+    },
+    {
+      "image_name": "01.png",
+      "patch_index": 32,
+      "y_start": 16384,
+      "y_end": 16896
+    },
+    {
+      "image_name": "01.png",
+      "patch_index": 33,
+      "y_start": 16896,
+      "y_end": 17408
+    },
+    {
+      "image_name": "01.png",
+      "patch_index": 34,
+      "y_start": 17408,
+      "y_end": 17920
+    },
+    {
+      "image_name": "01.png",
+      "patch_index": 35,
+      "y_start": 17920,
+      "y_end": 18432
+    },
+    {
+      "image_name": "01.png",
+      "patch_index": 36,
+      "y_start": 18432,
+      "y_end": 18944
+    },
+    {
+      "image_name": "01.png",
+      "patch_index": 37,
+      "y_start": 18944,
+      "y_end": 19456
+    },
+    {
+      "image_name": "01.png",
+      "patch_index": 38,
+      "y_start": 19456,
+      "y_end": 19968
+    },
+    {
+      "image_name": "01.png",
+      "patch_index": 39,
+      "y_start": 19968,
+      "y_end": 20480
+    },
+    {
+      "image_name": "03.png",
+      "patch_index": 9,
+      "y_start": 4608,
+      "y_end": 5120
+    },
+    {
+      "image_name": "03.png",
+      "patch_index": 10,
+      "y_start": 5120,
+      "y_end": 5632
+    }
+  ]
+}
