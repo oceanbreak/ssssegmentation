@@ -1,4 +1,6 @@
 import argparse
+import json
+from collections import Counter
 from pathlib import Path
 
 import matplotlib
@@ -9,10 +11,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 import torch
 from matplotlib.colors import BoundaryNorm, ListedColormap
+from matplotlib.patches import Patch
 
 from sonar_segmentation.datasets.geometry import MODES, RANGE_M, GeometryDataset, first_returns, ground_range, slant_profile
 from sonar_segmentation.datasets.mask_io import load_class_masks, load_png_first_channel
-from sonar_segmentation.datasets.masks import merge_class_masks
 from sonar_segmentation.datasets.sonar_dataset import SonarSegmentationDataset
 from sonar_segmentation.datasets.split_io import load_split
 
@@ -22,24 +24,114 @@ else:
     from inspect_annotations import CLASS_COLORS, load_paths
 
 
-def audit_rows(image_root, mask_root, image_names, patch_height):
-    ambiguous = 0
-    for name in image_names:
+def row_groups(rows):
+    """Group sorted row numbers into half-open intervals."""
+    return [(int(group[0]), int(group[-1]) + 1)
+            for group in np.split(rows, np.flatnonzero(np.diff(rows) > 1) + 1) if group.size]
+
+
+def suspected_reason(side):
+    """Explain a rejected side, ordered from the center toward the outer edge."""
+    if not side[0]:
+        return "missing_center_pixel"
+    nonblind = np.flatnonzero(~side)
+    if not nonblind.size:
+        return "no_bottom_return"
+    first = nonblind[0]
+    detached = np.flatnonzero(side[first + 1:-1] & side[first + 2:])
+    if detached.size:
+        return "possible_central_gap" if detached[0] == 0 else "possible_extra_blind_island"
+    return "other"
+
+
+def save_diagnostic(output, name, image, blind, heights, profile, start, end, invalid):
+    width = image.shape[1]
+    half = width // 2
+    extent = (-0.5, width - 0.5, end - 0.5, start - 0.5)
+    fig, axes = plt.subplots(2, 1, sharex=True, sharey=True, figsize=(15, 7), layout="constrained")
+    try:
+        axes[0].imshow(image[start:end], cmap="gray", extent=extent, aspect="auto", interpolation="nearest")
+        axes[1].imshow(blind[start:end], cmap="gray", vmin=0, vmax=1,
+                       extent=extent, aspect="auto", interpolation="nearest")
+        axes[0].set_title("Sonar intensity")
+        axes[1].set_title("Binary class 0 mask")
+        axes[1].set_xlabel("Source column (zero-based)")
+        rows = np.arange(start, end)
+        visible_invalid = invalid[(invalid >= start) & (invalid < end)]
+        for axis in axes:
+            for top, bottom in row_groups(visible_invalid):
+                axis.axhspan(top - 0.5, bottom - 0.5, color="tomato", alpha=0.25)
+            axis.axvline(half - 0.5, color="white", linestyle=":", linewidth=1, label="Center")
+            for side, color, side_name in ((0, "cyan", "PORT"), (1, "lime", "STBD")):
+                values = heights[start:end, side]
+                valid = np.isfinite(values)
+                offsets = np.searchsorted(profile[half:], values[valid])
+                columns = half - 1 - offsets if side == 0 else half + offsets
+                axis.scatter(columns, rows[valid], color=color, s=9, label=f"{side_name} first return")
+            axis.set_ylabel("Source row (zero-based)")
+        axes[0].set_ylim(end - 0.5, start - 0.5)
+        handles, _ = axes[0].get_legend_handles_labels()
+        handles.append(Patch(color="tomato", alpha=0.25, label="Ambiguous row"))
+        axes[0].legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, 1.25), ncol=4)
+        fig.suptitle(name)
+        fig.savefig(output, dpi=150)
+    finally:
+        plt.close(fig)
+
+
+def audit_rows(image_root, mask_root, image_names, patch_height, output):
+    summary = {"ambiguous_rows": 0, "images": {}}
+    output.mkdir(parents=True, exist_ok=True)
+    for number, name in enumerate(image_names, start=1):
         image = load_png_first_channel(image_root / name)
-        labels = merge_class_masks(load_class_masks(mask_root, name))
-        if image.shape != labels.shape:
-            raise ValueError(f"{name}: image shape {image.shape} differs from labels {labels.shape}.")
-        profile = slant_profile(image.shape[1])
-        invalid_rows = []
-        for start in range(0, labels.shape[0], patch_height):
-            _, invalid = first_returns(labels[start : start + patch_height] == 0, profile)
-            invalid_rows.extend((invalid + start).tolist())
-        ambiguous += len(invalid_rows)
-        print(f"{name}: {labels.shape[0]} rows checked, {len(invalid_rows)} ambiguous.")
-        if invalid_rows:
-            print(f"  Example rows (zero-based): {invalid_rows[:10]}")
-            print("  All ambiguous rows: " + ", ".join(map(str, invalid_rows)))
-    return ambiguous
+        masks = load_class_masks(mask_root, name)
+        blind = masks[0] > 0
+        if any(mask.shape != image.shape for mask in masks.values()):
+            raise ValueError(f"{name}: image shape {image.shape} differs from one or more masks.")
+        height, width = image.shape
+        half = width // 2
+        profile = slant_profile(width)
+        heights = np.empty((height, 2), dtype=np.float32)
+        for start in range(0, height, patch_height):
+            heights[start:start + patch_height], _ = first_returns(blind[start:start + patch_height], profile)
+        invalid_rows = np.flatnonzero(~np.isfinite(heights).all(axis=1))
+        valid_rows = np.flatnonzero(np.isfinite(heights).all(axis=1))
+        causes = Counter()
+        groups = []
+        summary["ambiguous_rows"] += len(invalid_rows)
+        print(f"{name}: {height} rows checked, {len(invalid_rows)} ambiguous.")
+        for top, bottom in row_groups(invalid_rows):
+            before = np.searchsorted(valid_rows, top)
+            after = np.searchsorted(valid_rows, bottom)
+            start = int(valid_rows[max(0, before - 10)]) if before else 0
+            end = int(valid_rows[min(len(valid_rows) - 1, after + 9)]) + 1 if after < len(valid_rows) else height
+            details = []
+            for row in range(top, bottom):
+                sides = {}
+                for side, pixels in enumerate((blind[row, :half][::-1], blind[row, half:])):
+                    if not np.isfinite(heights[row, side]):
+                        cause = suspected_reason(pixels)
+                        side_name = ("PORT", "STBD")[side]
+                        sides[side_name] = cause
+                        causes[cause] += 1
+                details.append({"row": row, "suspected_reasons": sides})
+
+            filename = f"{number:02d}_{Path(name).stem}_rows_{top:06d}-{bottom - 1:06d}.png"
+            save_diagnostic(output / filename, f"{name} | ambiguous rows {top}–{bottom - 1}",
+                            image, blind, heights, profile, start, end, invalid_rows)
+            groups.append({"row_start": top, "row_end_exclusive": bottom, "context_start": start,
+                           "context_end_exclusive": end, "image": filename, "rows": details})
+            print(f"  {output / filename}")
+        summary["images"][name] = {
+            "rows_checked": height, "ambiguous_rows": len(invalid_rows),
+            "suspected_reasons_by_side": dict(causes), "groups": groups,
+        }
+        if causes:
+            print(f"  Suspected causes (row-side counts): {dict(causes)}")
+    path = output / "summary.json"
+    path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    print(f"Saved audit summary: {path}")
+    return summary["ambiguous_rows"]
 
 
 def check_datasets(image_root, mask_root, split):
@@ -97,13 +189,16 @@ def main():
     parser.add_argument("--patch-index", type=int, default=0, help="Index in the validation Dataset.")
     parser.add_argument("--output", type=Path, default=Path("outputs/geometry_inspection.png"))
     parser.add_argument("--check-all", action="store_true", help="Audit every original row and check all four Dataset modes.")
+    parser.add_argument("--diagnostics-output", type=Path, default=Path("outputs/geometry_diagnostics"))
     args = parser.parse_args()
     try:
         split = load_split(args.split)
         image_root, mask_root, _ = load_paths(args.config)
         height = split["patch_height"]
-        if args.check_all and audit_rows(image_root, mask_root, split["image_names"], height):
-            raise ValueError("Ambiguous rows found. Inspect the reported annotations before using ground range.")
+        if args.check_all and audit_rows(
+            image_root, mask_root, split["image_names"], height, args.diagnostics_output
+        ):
+            raise ValueError("Ambiguous rows found. Review the saved diagnostics before using ground range.")
         if args.check_all:
             check_datasets(image_root, mask_root, split)
         if not 0 <= args.patch_index < len(split["validation"]):
