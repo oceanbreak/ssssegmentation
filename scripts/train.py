@@ -36,19 +36,20 @@ else:
     from overfit_one_patch import save_prediction
 
 
-def run_epoch(model, loader, device, description, optimizer=None):
+def run_epoch(model, loader, device, description, optimizer=None, *,
+              num_classes=NUM_CLASSES, ignore_index=IGNORE_INDEX):
     """Return the pixel-weighted loss and, for validation, global metrics."""
     training = optimizer is not None
     model.train(training)
-    criterion = nn.CrossEntropyLoss(ignore_index=IGNORE_INDEX, reduction="sum")
+    criterion = nn.CrossEntropyLoss(ignore_index=ignore_index, reduction="sum")
     total_loss = 0.0
     total_valid = 0
     ignored = 0
-    counts = np.zeros((NUM_CLASSES, 3), dtype=np.int64)
+    counts = np.zeros((num_classes, 3), dtype=np.int64)
 
     with torch.inference_mode(not training), tqdm(loader, desc=description, unit="batch") as progress:
         for batch_index, (images, masks) in enumerate(progress, start=1):
-            valid = int((masks != IGNORE_INDEX).sum().item())
+            valid = int((masks != ignore_index).sum().item())
             ignored += masks.numel() - valid
             if valid == 0:
                 continue
@@ -67,7 +68,7 @@ def run_epoch(model, loader, device, description, optimizer=None):
                 optimizer.step()
             else:
                 prediction = logits.argmax(dim=1).cpu().numpy()
-                batch_counts, _ = segmentation_counts(prediction, masks.cpu().numpy())
+                batch_counts, _ = segmentation_counts(prediction, masks.cpu().numpy(), num_classes, ignore_index)
                 counts += batch_counts
 
             total_loss += batch_loss
@@ -75,7 +76,7 @@ def run_epoch(model, loader, device, description, optimizer=None):
             progress.set_postfix(loss=f"{total_loss / total_valid:.6f}")
 
     if total_valid == 0:
-        raise ValueError(f"{description}: no pixels outside ignore_index={IGNORE_INDEX}.")
+        raise ValueError(f"{description}: no pixels outside ignore_index={ignore_index}.")
     metrics = None if training else summarize_segmentation_counts(counts, ignored)
     return total_loss / total_valid, metrics
 

@@ -81,6 +81,12 @@ class SonarSegmentationDataset(Dataset):
         mask_patches = slice_horizontal(mask, patch_height)
         return [(image_patch, mask_patch) for (_, image_patch), (_, mask_patch) in zip(image_patches, mask_patches)]
 
+    def patch_labels(self, index: int) -> np.ndarray:
+        """Expose original class IDs for geometry without converting the image."""
+        labels = self._patches[index][1].view()
+        labels.setflags(write=False)
+        return labels
+
     def patch_metadata(self, index: int) -> PatchRecord:
         """Return the source image and row interval for a dataset item."""
         return self._records[index].copy()
