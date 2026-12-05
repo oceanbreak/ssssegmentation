@@ -8,13 +8,17 @@ from sonar_segmentation.datasets.geometry import SOIL_IGNORE_INDEX
 
 
 PROBABILITY = 0.5
-MAX_BRIGHTNESS_DELTA = 10 / 255
+DEFAULT_BRIGHTNESS_MAX_DELTA = 20
 SCALE_RANGE = (0.9, 1.1)
-AUGMENTATION_CONFIG = {
-    "brightness": {"probability": PROBABILITY, "delta_range": [-MAX_BRIGHTNESS_DELTA, MAX_BRIGHTNESS_DELTA]},
-    "horizontal_flip": {"probability": PROBABILITY},
-    "vertical_scale": {"probability": PROBABILITY, "scale_range": list(SCALE_RANGE)},
-}
+
+
+def augmentation_config(brightness_max_delta: int) -> dict:
+    delta = brightness_max_delta / 255
+    return {
+        "brightness": {"probability": PROBABILITY, "delta_range": [-delta, delta]},
+        "horizontal_flip": {"probability": PROBABILITY},
+        "vertical_scale": {"probability": PROBABILITY, "scale_range": list(SCALE_RANGE)},
+    }
 
 
 @dataclass(frozen=True)
@@ -24,10 +28,12 @@ class Augmentation:
     brightness_delta: float | None = None
 
 
-def sample_augmentation(generator: torch.Generator) -> Augmentation:
+def sample_augmentation(
+    generator: torch.Generator, brightness_max_delta: int = DEFAULT_BRIGHTNESS_MAX_DELTA
+) -> Augmentation:
     samples = torch.rand(5, generator=generator).tolist()
     scale = SCALE_RANGE[0] + samples[1] * (SCALE_RANGE[1] - SCALE_RANGE[0])
-    delta = (2 * samples[4] - 1) * MAX_BRIGHTNESS_DELTA
+    delta = (2 * samples[4] - 1) * (brightness_max_delta / 255)
     return Augmentation(
         vertical_scale=scale if samples[0] < PROBABILITY else None,
         horizontal_flip=samples[2] < PROBABILITY,
@@ -56,18 +62,19 @@ def apply_augmentation(image, target, params: Augmentation):
     if params.horizontal_flip:
         image, target = image.flip(-1), target.flip(-1)
     if params.brightness_delta is not None:
-        image = (image + params.brightness_delta).clamp(0, 1)
-        # Keep synthetic padding black even when brightness is increased.
-        image[:, :top] = 0
-        image[:, height - bottom :] = 0
+        image = image.clone()
+        # The remaining channels and synthetic padding retain their values.
+        intensity = image[0, top : height - bottom]
+        intensity.add_(params.brightness_delta).clamp_(0, 1)
     return image, target
 
 
 class AugmentedDataset(Dataset):
     """Apply a fresh seeded transform on each access to a training patch."""
 
-    def __init__(self, dataset, seed: int):
+    def __init__(self, dataset, seed: int, brightness_max_delta: int = DEFAULT_BRIGHTNESS_MAX_DELTA):
         self.dataset = dataset
+        self.brightness_max_delta = brightness_max_delta
         self.generator = torch.Generator().manual_seed(seed)
 
     def __len__(self):
@@ -75,4 +82,4 @@ class AugmentedDataset(Dataset):
 
     def __getitem__(self, index):
         image, target = self.dataset[index]
-        return apply_augmentation(image, target, sample_augmentation(self.generator))
+        return apply_augmentation(image, target, sample_augmentation(self.generator, self.brightness_max_delta))

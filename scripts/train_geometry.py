@@ -12,7 +12,9 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
-from sonar_segmentation.datasets.augmentations import AUGMENTATION_CONFIG, AugmentedDataset
+from sonar_segmentation.datasets.augmentations import (
+    DEFAULT_BRIGHTNESS_MAX_DELTA, AugmentedDataset, augmentation_config,
+)
 from sonar_segmentation.datasets.geometry import (
     MODES, RANGE_M, SOIL_IDS, SOIL_IGNORE_INDEX, GeometryDataset, original_prediction,
 )
@@ -54,11 +56,9 @@ def build_scheduler(optimizer, epochs, enabled):
     return None
 
 
-def configure_datasets(train_dataset, val_dataset, augment, seed):
+def configure_datasets(train_dataset, val_dataset, augment, seed, brightness_max_delta=DEFAULT_BRIGHTNESS_MAX_DELTA):
     if augment:
-        if train_dataset.geometry_mode != "intensity":
-            raise ValueError("--augment is supported only with --geometry-mode intensity.")
-        train_dataset = AugmentedDataset(train_dataset, seed)
+        train_dataset = AugmentedDataset(train_dataset, seed, brightness_max_delta)
     return train_dataset, val_dataset
 
 
@@ -111,10 +111,16 @@ def train_geometry(model, train_loader, val_loader, device, epochs, lr, output, 
     save_prediction(image[0].numpy(), labels, original_prediction(prediction, labels), output / "prediction.png")
 
 
-def first_supervised_batch(dataset):
+def first_supervised_batch(dataset, channels, height):
     for index in range(len(dataset)):
         image, target = dataset[index]
+        if (image.shape != (channels, height, target.shape[-1]) or target.shape[0] != height
+                or image.dtype != torch.float32 or target.dtype != torch.int64
+                or not ((image >= 0) & (image <= 1)).all()
+                or not ((target == SOIL_IGNORE_INDEX) | ((target >= 0) & (target < len(SOIL_IDS)))).all()):
+            raise ValueError(f"Invalid image or target in patch {index}: {tuple(image.shape)}, {tuple(target.shape)}.")
         if (target != SOIL_IGNORE_INDEX).any():
+            print(f"Checked patch {index}: image {tuple(image.shape)}, target {tuple(target.shape)}")
             return [(image.unsqueeze(0), target.unsqueeze(0))]
     raise ValueError("No supervised soil pixels in this split.")
 
@@ -132,10 +138,12 @@ def main():
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--check-only", action="store_true", help="Run one training step and one validation forward.")
     parser.add_argument("--scheduler", action="store_true", help="Enable cosine LR annealing.")
-    parser.add_argument("--augment", action="store_true", help="Augment only intensity-mode training patches.")
+    parser.add_argument("--augment", action="store_true", help="Augment training patches in any geometry mode.")
+    parser.add_argument("--brightness-max-delta", type=int, default=DEFAULT_BRIGHTNESS_MAX_DELTA)
+    parser.add_argument("--output", type=Path, help="New directory for this training run.")
     args = parser.parse_args()
-    if args.augment and args.geometry_mode != "intensity":
-        parser.error("--augment is supported only with --geometry-mode intensity.")
+    if not 0 <= args.brightness_max_delta <= 255:
+        parser.error("--brightness-max-delta must be in [0, 255].")
     if args.scheduler and args.lr < ETA_MIN:
         parser.error(f"--lr must be at least {ETA_MIN} when using --scheduler.")
     if min(args.epochs, args.batch_size, args.base_channels) < 1:
@@ -160,7 +168,7 @@ def main():
             )
             for section in ("train", "validation")
         ]
-        datasets = configure_datasets(*datasets, args.augment, args.seed)
+        datasets = configure_datasets(*datasets, args.augment, args.seed, args.brightness_max_delta)
         variant = {
             (False, False): "control", (True, False): "scheduler",
             (False, True): "augmentation", (True, True): "both",
@@ -171,23 +179,28 @@ def main():
         if args.check_only:
             optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
             scheduler = build_scheduler(optimizer, args.epochs, args.scheduler)
-            loss, _ = run_epoch(model, first_supervised_batch(datasets[0]), device, "Train check", optimizer, **EPOCH_OPTIONS)
-            val_loss, metrics = run_epoch(model, first_supervised_batch(datasets[1]), device, "Validation check", **EPOCH_OPTIONS)
+            loss, _ = run_epoch(model, first_supervised_batch(datasets[0], channels, split["patch_height"]), device, "Train check", optimizer, **EPOCH_OPTIONS)
+            val_loss, metrics = run_epoch(model, first_supervised_batch(datasets[1], channels, split["patch_height"]), device, "Validation check", **EPOCH_OPTIONS)
             if scheduler is not None:
                 scheduler.step()
             print(f"{variant}: learning rate after check {optimizer.param_groups[0]['lr']:.8g}")
             print(f"Train loss {loss:.6f}, val loss {val_loss:.6f}, macro Dice {metrics['macro_dice']:.4f}, macro IoU {metrics['macro_iou']:.4f}")
             return
 
-        output_root = REPO_ROOT / "outputs" / "geometry"
-        output_root.mkdir(parents=True, exist_ok=True)
-        output = Path(mkdtemp(prefix=f"{args.geometry_mode}_{variant}_{datetime.now():%Y%m%d_%H%M%S}_", dir=output_root))
+        if args.output is None:
+            output_root = REPO_ROOT / "outputs" / "geometry"
+            output_root.mkdir(parents=True, exist_ok=True)
+            output = Path(mkdtemp(prefix=f"{args.geometry_mode}_{variant}_{datetime.now():%Y%m%d_%H%M%S}_", dir=output_root))
+        else:
+            output = args.output.resolve()
+            output.mkdir(parents=True, exist_ok=False)
         config = vars(args) | {
             "variant": variant,
             "scheduler_type": "CosineAnnealingLR" if args.scheduler else None,
             "eta_min": ETA_MIN,
             "augmentation": args.augment,
-            "augmentation_parameters": AUGMENTATION_CONFIG,
+            "augmentation_parameters": augmentation_config(args.brightness_max_delta),
+            "output": str(output),
             "config": str(args.config.resolve()), "split": str(args.split.resolve()),
             "split_sha256": split_digest(args.split), "in_channels": channels,
             "class_ids": list(SOIL_IDS), "range_m": RANGE_M, "metric_rule": METRIC_RULE,

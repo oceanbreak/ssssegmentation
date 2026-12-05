@@ -11,8 +11,10 @@ import torch
 from matplotlib.colors import BoundaryNorm, ListedColormap
 from matplotlib.patches import Patch
 
-from sonar_segmentation.datasets.augmentations import apply_augmentation, sample_augmentation
-from sonar_segmentation.datasets.geometry import GeometryDataset, SOIL_IDS
+from sonar_segmentation.datasets.augmentations import (
+    DEFAULT_BRIGHTNESS_MAX_DELTA, apply_augmentation, sample_augmentation,
+)
+from sonar_segmentation.datasets.geometry import GeometryDataset, MODES, SOIL_IDS
 from sonar_segmentation.datasets.sonar_dataset import SonarSegmentationDataset
 from sonar_segmentation.datasets.split_io import load_split
 
@@ -22,18 +24,26 @@ else:
     from inspect_annotations import CLASS_COLORS, CLASS_NAMES, load_paths
 
 
-def save_examples(output, image, target, examples, record):
+def save_examples(output, image, target, examples, record, feature_names=()):
     colors = ("#eeeeee", *(CLASS_COLORS[class_id] for class_id in SOIL_IDS))
     palette = ListedColormap(colors)
     norm = BoundaryNorm(np.arange(len(colors) + 1) - 0.5, len(colors))
-    fig, axes = plt.subplots(len(examples) + 1, 2, figsize=(15, 2.4 * (len(examples) + 1)), layout="constrained")
+    channels = ("Intensity", *feature_names)
+    fig, axes = plt.subplots(len(examples) + 1, len(channels) + 1,
+                             figsize=(4.5 * (len(channels) + 1), 2.4 * (len(examples) + 1)),
+                             layout="constrained")
     try:
         for index, (pixels, labels, title) in enumerate([(image, target, "Original train patch"), *examples]):
-            axes[index, 0].imshow(pixels[0].numpy(), cmap="gray", vmin=0, vmax=1, interpolation="nearest")
-            axes[index, 1].imshow(np.where(labels.numpy() >= 0, labels.numpy() + 1, 0),
-                                  cmap=palette, norm=norm, interpolation="nearest")
-            axes[index, 0].set_title(title)
-            axes[index, 1].set_title("Soil target")
+            for column, channel in enumerate(channels):
+                axis = axes[index, column]
+                axis.imshow(pixels[column].numpy(), cmap="gray" if column == 0 else "viridis",
+                            vmin=0, vmax=1, interpolation="nearest")
+                axis.set_title(title if column == 0 else channel.capitalize(), fontsize=9)
+                if column == 0:
+                    axis.set_xlabel(channel)
+            axes[index, -1].imshow(np.where(labels.numpy() >= 0, labels.numpy() + 1, 0),
+                                   cmap=palette, norm=norm, interpolation="nearest")
+            axes[index, -1].set_title("Soil target")
             for axis in axes[index]:
                 axis.set_axis_off()
         legend_names = ("Ignored", *(CLASS_NAMES[class_id] for class_id in SOIL_IDS))
@@ -54,7 +64,11 @@ def main():
     parser.add_argument("--examples", type=int, default=4)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--output", type=Path, default=Path("outputs/augmentation_inspection.png"))
+    parser.add_argument("--geometry-mode", choices=MODES, default="intensity")
+    parser.add_argument("--brightness-max-delta", type=int, default=DEFAULT_BRIGHTNESS_MAX_DELTA)
     args = parser.parse_args()
+    if not 0 <= args.brightness_max_delta <= 255:
+        parser.error("--brightness-max-delta must be in [0, 255].")
     if args.examples < 1:
         parser.error("--examples must be positive.")
     if not 0 <= args.seed < 2**32:
@@ -67,18 +81,18 @@ def main():
         record = records[args.patch_index]
         image_root, mask_root, _ = load_paths(args.config)
         base = SonarSegmentationDataset(image_root, mask_root, patch_height=split["patch_height"], patch_records=[record])
-        image, target = GeometryDataset(base, "intensity")[0]
+        image, target = GeometryDataset(base, args.geometry_mode)[0]
         generator = torch.Generator().manual_seed(args.seed)
         examples = []
         for index in range(1, args.examples + 1):
-            params = sample_augmentation(generator)
+            params = sample_augmentation(generator, args.brightness_max_delta)
             pixels, labels = apply_augmentation(image, target, params)
             scale = "off" if params.vertical_scale is None else f"{params.vertical_scale:.3f}"
             delta = "off" if params.brightness_delta is None else f"{params.brightness_delta * 255:+.2f}/255"
             title = f"{index} · vertical scale {scale} · horizontal flip {params.horizontal_flip} · brightness {delta}"
             print(title)
             examples.append((pixels, labels, title))
-        save_examples(args.output, image, target, examples, record)
+        save_examples(args.output, image, target, examples, record, MODES[args.geometry_mode])
         print(f"Saved: {args.output}")
     except (OSError, ValueError, KeyError) as error:
         parser.exit(1, f"Error: {error}\n")
