@@ -13,7 +13,10 @@ import torch
 from matplotlib.colors import BoundaryNorm, ListedColormap
 from matplotlib.patches import Patch
 
-from sonar_segmentation.datasets.geometry import MODES, RANGE_M, GeometryDataset, first_returns, ground_range, slant_profile
+from sonar_segmentation.datasets.geometry import (
+    MODES, RANGE_M, GeometryDataset, first_return_columns, ground_range,
+    interpolate_boundaries, row_groups, slant_profile,
+)
 from sonar_segmentation.datasets.mask_io import load_class_masks, load_png_first_channel
 from sonar_segmentation.datasets.sonar_dataset import SonarSegmentationDataset
 from sonar_segmentation.datasets.split_io import load_split
@@ -22,12 +25,6 @@ if __package__:
     from .inspect_annotations import CLASS_COLORS, load_paths
 else:
     from inspect_annotations import CLASS_COLORS, load_paths
-
-
-def row_groups(rows):
-    """Group sorted row numbers into half-open intervals."""
-    return [(int(group[0]), int(group[-1]) + 1)
-            for group in np.split(rows, np.flatnonzero(np.diff(rows) > 1) + 1) if group.size]
 
 
 def suspected_reason(side):
@@ -44,7 +41,7 @@ def suspected_reason(side):
     return "other"
 
 
-def save_diagnostic(output, name, image, blind, heights, profile, start, end, invalid):
+def save_diagnostic(output, name, image, blind, detected, restored, start, end, invalid):
     width = image.shape[1]
     half = width // 2
     extent = (-0.5, width - 0.5, end - 0.5, start - 0.5)
@@ -63,16 +60,18 @@ def save_diagnostic(output, name, image, blind, heights, profile, start, end, in
                 axis.axhspan(top - 0.5, bottom - 0.5, color="tomato", alpha=0.25)
             axis.axvline(half - 0.5, color="white", linestyle=":", linewidth=1, label="Center")
             for side, color, side_name in ((0, "cyan", "PORT"), (1, "lime", "STBD")):
-                values = heights[start:end, side]
+                values = detected[start:end, side]
                 valid = np.isfinite(values)
-                offsets = np.searchsorted(profile[half:], values[valid])
-                columns = half - 1 - offsets if side == 0 else half + offsets
-                axis.scatter(columns, rows[valid], color=color, s=9, label=f"{side_name} first return")
+                axis.scatter(values[valid], rows[valid], color=color, s=9, label=f"{side_name} detected")
+                interpolated = restored[start:end, side]
+                repaired = ~valid & np.isfinite(interpolated)
+                axis.scatter(interpolated[repaired], rows[repaired], color=color, marker="x", s=30,
+                             label=f"{side_name} interpolated")
             axis.set_ylabel("Source row (zero-based)")
         axes[0].set_ylim(end - 0.5, start - 0.5)
         handles, _ = axes[0].get_legend_handles_labels()
         handles.append(Patch(color="tomato", alpha=0.25, label="Ambiguous row"))
-        axes[0].legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, 1.25), ncol=4)
+        axes[0].legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, 1.25), ncol=3)
         fig.suptitle(name)
         fig.savefig(output, dpi=150)
     finally:
@@ -80,26 +79,37 @@ def save_diagnostic(output, name, image, blind, heights, profile, start, end, in
 
 
 def audit_rows(image_root, mask_root, image_names, patch_height, output):
-    summary = {"ambiguous_rows": 0, "images": {}}
+    summary = {"ambiguous_rows": 0, "restored_rows": 0, "remaining_errors": 0, "max_interpolated_gap": 0, "images": {}}
     output.mkdir(parents=True, exist_ok=True)
     for number, name in enumerate(image_names, start=1):
         image = load_png_first_channel(image_root / name)
         masks = load_class_masks(mask_root, name)
-        blind = masks[0] > 0
         if any(mask.shape != image.shape for mask in masks.values()):
             raise ValueError(f"{name}: image shape {image.shape} differs from one or more masks.")
+        blind = masks[0] > 0
+        del masks
         height, width = image.shape
         half = width // 2
-        profile = slant_profile(width)
-        heights = np.empty((height, 2), dtype=np.float32)
+        detected = np.empty((height, 2), dtype=np.float32)
         for start in range(0, height, patch_height):
-            heights[start:start + patch_height], _ = first_returns(blind[start:start + patch_height], profile)
-        invalid_rows = np.flatnonzero(~np.isfinite(heights).all(axis=1))
-        valid_rows = np.flatnonzero(np.isfinite(heights).all(axis=1))
+            section = slice(start, start + patch_height)
+            detected[section] = first_return_columns(blind[section])
+        restored = interpolate_boundaries(detected, name, strict=False)
+        invalid_rows = np.flatnonzero(~np.isfinite(detected).all(axis=1))
+        valid_rows = np.flatnonzero(np.isfinite(detected).all(axis=1))
+        remaining = int(np.count_nonzero(~np.isfinite(restored).all(axis=1)))
+        repaired = ~np.isfinite(detected) & np.isfinite(restored)
+        max_gap = max((end - start for side in repaired.T
+                       for start, end in row_groups(np.flatnonzero(side))), default=0)
+        restored_rows = len(invalid_rows) - remaining
         causes = Counter()
         groups = []
         summary["ambiguous_rows"] += len(invalid_rows)
-        print(f"{name}: {height} rows checked, {len(invalid_rows)} ambiguous.")
+        summary["restored_rows"] += restored_rows
+        summary["remaining_errors"] += remaining
+        summary["max_interpolated_gap"] = max(summary["max_interpolated_gap"], max_gap)
+        print(f"{name}: {height} checked, {len(invalid_rows)} ambiguous, {restored_rows} restored, "
+              f"max interpolated gap {max_gap}, {remaining} remaining.")
         for top, bottom in row_groups(invalid_rows):
             before = np.searchsorted(valid_rows, top)
             after = np.searchsorted(valid_rows, bottom)
@@ -109,29 +119,39 @@ def audit_rows(image_root, mask_root, image_names, patch_height, output):
             for row in range(top, bottom):
                 sides = {}
                 for side, pixels in enumerate((blind[row, :half][::-1], blind[row, half:])):
-                    if not np.isfinite(heights[row, side]):
+                    if not np.isfinite(detected[row, side]):
                         cause = suspected_reason(pixels)
                         side_name = ("PORT", "STBD")[side]
                         sides[side_name] = cause
                         causes[cause] += 1
-                details.append({"row": row, "suspected_reasons": sides})
+                repairs = {
+                    side: float(restored[row, column])
+                    for column, side in enumerate(("PORT", "STBD")) if repaired[row, column]
+                }
+                details.append({"row": row, "suspected_reasons": sides, "interpolated_columns": repairs})
 
             filename = f"{number:02d}_{Path(name).stem}_rows_{top:06d}-{bottom - 1:06d}.png"
             save_diagnostic(output / filename, f"{name} | ambiguous rows {top}–{bottom - 1}",
-                            image, blind, heights, profile, start, end, invalid_rows)
+                            image, blind, detected, restored, start, end, invalid_rows)
             groups.append({"row_start": top, "row_end_exclusive": bottom, "context_start": start,
                            "context_end_exclusive": end, "image": filename, "rows": details})
             print(f"  {output / filename}")
+        unresolved_groups = []
+        for side, side_name in enumerate(("PORT", "STBD")):
+            for start, end in row_groups(np.flatnonzero(~np.isfinite(restored[:, side]))):
+                unresolved_groups.append({"side": side_name, "row_start": start, "row_end_exclusive": end})
+                print(f"  {name}: unresolved {side_name} rows {start}–{end - 1} (zero-based).")
         summary["images"][name] = {
             "rows_checked": height, "ambiguous_rows": len(invalid_rows),
-            "suspected_reasons_by_side": dict(causes), "groups": groups,
+            "restored_rows": restored_rows, "remaining_errors": remaining, "max_interpolated_gap": max_gap,
+            "suspected_reasons_by_side": dict(causes), "groups": groups, "unresolved_groups": unresolved_groups,
         }
         if causes:
             print(f"  Suspected causes (row-side counts): {dict(causes)}")
     path = output / "summary.json"
     path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     print(f"Saved audit summary: {path}")
-    return summary["ambiguous_rows"]
+    return summary["remaining_errors"]
 
 
 def check_datasets(image_root, mask_root, split):
@@ -198,7 +218,7 @@ def main():
         if args.check_all and audit_rows(
             image_root, mask_root, split["image_names"], height, args.diagnostics_output
         ):
-            raise ValueError("Ambiguous rows found. Review the saved diagnostics before using ground range.")
+            raise ValueError("Unresolved rows remain. Review the saved diagnostics before using ground range.")
         if args.check_all:
             check_datasets(image_root, mask_root, split)
         if not 0 <= args.patch_index < len(split["validation"]):

@@ -32,16 +32,10 @@ def normalized_slant(width: int) -> torch.Tensor:
     return torch.from_numpy(slant_profile(width) / RANGE_M)
 
 
-def first_returns(blind: np.ndarray, profile: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Return row-wise PORT/STBD first-return ranges and zero-based ambiguous rows.
-
-    Each side must start with blind pixels and then reach non-blind pixels. A second
-    run of two or more blind pixels makes the boundary ambiguous. Isolated blind
-    pixels beyond the first return do not move it.
-    """
-    half = profile.size // 2
-    heights = np.empty((blind.shape[0], 2), dtype=np.float32)
-    invalid = np.zeros(blind.shape[0], dtype=bool)
+def first_return_columns(blind: np.ndarray) -> np.ndarray:
+    """Detect PORT/STBD source columns, using NaN for rejected sides."""
+    half = slant_profile(blind.shape[1]).size // 2
+    columns = np.empty((blind.shape[0], 2), dtype=np.float32)
     offsets = np.arange(half - 1)
     for column, side in enumerate((blind[:, :half][:, ::-1], blind[:, half:])):
         reaches_bottom = (~side).any(axis=1)
@@ -50,11 +44,52 @@ def first_returns(blind: np.ndarray, profile: np.ndarray) -> tuple[np.ndarray, n
             side[:, :-1] & side[:, 1:] & (offsets[None, :] > first[:, None])
         ).any(axis=1)
         bad = (first == 0) | ~reaches_bottom | detached_run
-        side_profile = profile[:half][::-1] if column == 0 else profile[half:]
-        heights[:, column] = side_profile[first]
-        heights[bad, column] = np.nan
-        invalid |= bad
-    return heights, np.flatnonzero(invalid)
+        columns[:, column] = half - 1 - first if column == 0 else half + first
+        columns[bad, column] = np.nan
+    return columns
+
+
+def first_returns(blind: np.ndarray, profile: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Return detected ranges and rows rejected on either side."""
+    columns = first_return_columns(blind)
+    heights = np.full_like(columns, np.nan)
+    valid = np.isfinite(columns)
+    heights[valid] = profile[columns[valid].astype(np.intp)]
+    return heights, np.flatnonzero(~valid.all(axis=1))
+
+
+def row_groups(rows):
+    """Group sorted row numbers into half-open intervals."""
+    return [(int(group[0]), int(group[-1]) + 1)
+            for group in np.split(rows, np.flatnonzero(np.diff(rows) > 1) + 1) if group.size]
+
+
+def interpolate_boundaries(
+    columns: np.ndarray, image_name: str, max_gap_rows: int = 10, *, strict: bool = True
+) -> np.ndarray:
+    """Fill short gaps on each side. Non-strict audits retain unresolved gaps as NaN."""
+    if isinstance(max_gap_rows, bool) or not isinstance(max_gap_rows, (int, np.integer)) or max_gap_rows < 0:
+        raise ValueError("max_gap_rows must be a non-negative integer.")
+    restored = columns.astype(np.float32, copy=True)
+    for side, name in enumerate(("PORT", "STBD")):
+        for start, end in row_groups(np.flatnonzero(~np.isfinite(restored[:, side]))):
+            if start == 0 or end == len(restored) or end - start > max_gap_rows:
+                if strict:
+                    reason = (
+                        f"gap exceeds max_gap_rows={max_gap_rows}" if end - start > max_gap_rows
+                        else "gap lacks a valid neighbor on both ends"
+                    )
+                    raise ValueError(f"{image_name}: {name} rows {start}–{end - 1} (zero-based): {reason}.")
+                continue
+            restored[start:end, side] = np.interp(
+                np.arange(start, end), [start - 1, end], restored[[start - 1, end], side]
+            )
+    return restored
+
+
+def ranges_from_columns(columns: np.ndarray, width: int) -> np.ndarray:
+    half = width // 2
+    return np.abs(columns - (half - 0.5)) * (RANGE_M / half)
 
 
 def ground_range(blind: np.ndarray, profile: np.ndarray, heights: np.ndarray) -> np.ndarray:
@@ -88,14 +123,19 @@ class GeometryDataset(Dataset):
         self.features = MODES[geometry_mode]
         self.heights = []
         if "ground" in self.features:
+            ranges_by_image = {}
             for index in range(len(base)):
-                labels = base.patch_labels(index)
-                heights, invalid = first_returns(labels == 0, slant_profile(labels.shape[1]))
-                if invalid.size:
-                    metadata = base.patch_metadata(index)
-                    rows = (invalid + metadata["y_start"]).tolist()
-                    raise ValueError(f"{metadata['image_name']}: ambiguous blind zone at rows {rows} (zero-based).")
-                self.heights.append(heights)
+                metadata = base.patch_metadata(index)
+                name = metadata["image_name"]
+                if name not in ranges_by_image:
+                    labels = base.image_labels(name)
+                    detected = np.empty((len(labels), 2), dtype=np.float32)
+                    for start in range(0, len(labels), 512):
+                        section = slice(start, start + 512)
+                        detected[section] = first_return_columns(labels[section] == 0)
+                    restored = interpolate_boundaries(detected, name)
+                    ranges_by_image[name] = ranges_from_columns(restored, labels.shape[1])
+                self.heights.append(ranges_by_image[name][metadata["y_start"]:metadata["y_end"]])
 
     def __len__(self):
         return len(self.base)

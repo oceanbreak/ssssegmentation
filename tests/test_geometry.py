@@ -15,7 +15,10 @@ from scripts.train import run_epoch
 from sonar_segmentation.datasets.geometry import (
     MODES,
     GeometryDataset,
+    first_return_columns,
     first_returns,
+    interpolate_boundaries,
+    ranges_from_columns,
     ground_range,
     original_prediction,
     slant_profile,
@@ -71,17 +74,58 @@ def base_dataset(tmp_path):
     )
 
 
-def test_rejects_ambiguous_rows_and_reports_source_coordinates(base_dataset):
-    labels = base_dataset.patch_labels(0).copy()
-    labels[1, 6:10] = 1
-    labels[3, 10:12] = 1
-    labels[3, 12:14] = 0
-    labels[5, 8:] = 0
-    _, invalid = first_returns(labels == 0, slant_profile(16))
-    np.testing.assert_array_equal(invalid, [1, 3, 5])
-    base_dataset.patch_labels = lambda _: labels
-    with pytest.raises(ValueError, match=r"01.png:.*\[17, 19, 21\]"):
-        GeometryDataset(base_dataset, "ground")
+def test_dataset_interpolates_across_patch_boundary(base_dataset, monkeypatch):
+    labels = base_dataset.image_labels("01.png").copy()
+    labels[15:17, 7] = 1  # PORT gap spans rows outside and inside the selected patch.
+    labels[17, 5] = 0     # Change the PORT boundary after the gap.
+    original = labels.copy()
+    monkeypatch.setattr(base_dataset, "image_labels", lambda _: labels)
+    dataset = GeometryDataset(base_dataset, "both")
+
+    image, _ = dataset[0]
+    expected_port_column = 5 - 2 / 3
+    expected_h = (7.5 - expected_port_column) * 7.5
+    assert dataset.heights[0][0, 0] == pytest.approx(expected_h)
+    assert dataset.heights[0][0, 1] == dataset.heights[0][1, 1]
+    assert image.shape == (3, 16, 16)
+    assert image[2, 0, 0].item() == pytest.approx(np.sqrt(slant_profile(16)[0] ** 2 - expected_h ** 2) / 60)
+    np.testing.assert_array_equal(labels, original)
+
+
+def test_restores_fractional_columns_independently_without_changing_mask():
+    blind = np.zeros((4, 16), dtype=bool)
+    blind[:, 6:10] = True
+    blind[1:3, 7] = False
+    blind[3, 5] = True
+    blind[2, 8] = False
+    original = blind.copy()
+    detected = first_return_columns(blind)
+    restored = interpolate_boundaries(detected, "01.png", max_gap_rows=2)
+
+    assert detected.dtype == restored.dtype == np.float32
+    np.testing.assert_allclose(restored[:, 0], [5, 5 - 1 / 3, 5 - 2 / 3, 4])
+    np.testing.assert_array_equal(restored[:, 1], [10, 10, 10, 10])
+    valid = np.isfinite(detected)
+    np.testing.assert_array_equal(restored[valid], detected[valid])
+    heights = ranges_from_columns(restored, 16)
+    ground = ground_range(blind, slant_profile(16), heights)
+    assert ground[1, 0] == pytest.approx(np.sqrt(slant_profile(16)[0] ** 2 - heights[1, 0] ** 2))
+    assert (ground[blind] == 0).all()
+    np.testing.assert_array_equal(blind, original)
+
+
+@pytest.mark.parametrize(("start", "end", "reason"), [
+    (1, 4, "max_gap_rows=2"),
+    (0, 1, "valid neighbor"),
+    (4, 5, "valid neighbor"),
+])
+def test_rejects_long_and_unbracketed_gaps(start, end, reason):
+    columns = np.tile(np.float32([5, 10]), (5, 1))
+    columns[start:end, 1] = np.nan
+    with pytest.raises(ValueError, match=f"01.png: STBD rows {start}–{end - 1}.*{reason}"):
+        interpolate_boundaries(columns, "01.png", max_gap_rows=2)
+    unresolved = interpolate_boundaries(columns, "01.png", max_gap_rows=2, strict=False)
+    np.testing.assert_array_equal(unresolved, columns)
 
 
 @pytest.mark.parametrize("mode", MODES)

@@ -29,9 +29,12 @@ def test_audit_saves_group_images_and_explains_rejected_sides(tmp_path):
             )
 
     output = tmp_path / "diagnostics"
-    assert audit_rows(images, masks, ["01.png", "03.png"], 16, output) == 3
+    assert audit_rows(images, masks, ["01.png", "03.png"], 16, output) == 0
     summary = json.loads((output / "summary.json").read_text())
     assert summary["ambiguous_rows"] == 3
+    assert summary["restored_rows"] == 3
+    assert summary["remaining_errors"] == 0
+    assert summary["max_interpolated_gap"] == 1
     assert summary["images"]["03.png"]["groups"] == []
     result = summary["images"]["01.png"]
     assert result["suspected_reasons_by_side"] == {
@@ -41,7 +44,9 @@ def test_audit_saves_group_images_and_explains_rejected_sides(tmp_path):
     assert [(group["row_start"], group["row_end_exclusive"]) for group in result["groups"]] == [(15, 17), (20, 21)]
     assert result["groups"][0]["context_start"] == 5
     assert result["groups"][0]["context_end_exclusive"] == 28
-    assert result["groups"][0]["rows"][0] == {"row": 15, "suspected_reasons": {"PORT": "missing_center_pixel"}}
+    assert result["groups"][0]["rows"][0] == {
+        "row": 15, "suspected_reasons": {"PORT": "missing_center_pixel"}, "interpolated_columns": {"PORT": 5.0},
+    }
     assert len(list(output.glob("*.png"))) == 2
     for group in result["groups"]:
         with Image.open(output / group["image"]) as figure:

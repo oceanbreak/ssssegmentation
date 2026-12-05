@@ -42,8 +42,11 @@ class SonarSegmentationDataset(Dataset):
             image_names = [record["image_name"] for record in patch_records]
 
         patches_by_image = {}
+        self._image_labels = {}
         for image_name in dict.fromkeys(image_names):
-            patches_by_image[image_name] = self._load_patches(image_root, mask_root, image_name, patch_height)
+            patches_by_image[image_name], self._image_labels[image_name] = self._load_patches(
+                image_root, mask_root, image_name, patch_height
+            )
 
         if patch_records is None:
             for image_name in image_names:
@@ -65,7 +68,7 @@ class SonarSegmentationDataset(Dataset):
     @staticmethod
     def _load_patches(
         image_root: Path, mask_root: Path, image_name: str, patch_height: int
-    ) -> list[tuple[np.ndarray, np.ndarray]]:
+    ) -> tuple[list[tuple[np.ndarray, np.ndarray]], np.ndarray]:
         image_path = image_root / image_name
         image = load_png_first_channel(image_path)
         if image.dtype != np.uint8:
@@ -79,7 +82,14 @@ class SonarSegmentationDataset(Dataset):
 
         image_patches = slice_horizontal(image, patch_height)
         mask_patches = slice_horizontal(mask, patch_height)
-        return [(image_patch, mask_patch) for (_, image_patch), (_, mask_patch) in zip(image_patches, mask_patches)]
+        patches = [(image_patch, mask_patch) for (_, image_patch), (_, mask_patch) in zip(image_patches, mask_patches)]
+        return patches, mask
+
+    def image_labels(self, image_name: str) -> np.ndarray:
+        """Return full source labels for geometry across patch boundaries."""
+        labels = self._image_labels[image_name].view()
+        labels.setflags(write=False)
+        return labels
 
     def patch_labels(self, index: int) -> np.ndarray:
         """Expose original class IDs for geometry without converting the image."""
