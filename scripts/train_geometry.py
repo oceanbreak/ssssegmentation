@@ -12,6 +12,7 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
+from sonar_segmentation.datasets.augmentations import AUGMENTATION_CONFIG, AugmentedDataset
 from sonar_segmentation.datasets.geometry import (
     MODES, RANGE_M, SOIL_IDS, SOIL_IGNORE_INDEX, GeometryDataset, original_prediction,
 )
@@ -29,6 +30,7 @@ else:
     from train import run_epoch, save_epoch_plot
 
 
+ETA_MIN = 0.00002
 METRIC_RULE = "global_soil_counts_exclude_absent_classes_v1"
 EPOCH_OPTIONS = {"num_classes": len(SOIL_IDS), "ignore_index": SOIL_IGNORE_INDEX}
 
@@ -46,26 +48,42 @@ def soil_metrics(metrics):
     }
 
 
-def train_geometry(model, train_loader, val_loader, device, epochs, lr, output):
+def build_scheduler(optimizer, epochs, enabled):
+    if enabled:
+        return torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs, eta_min=ETA_MIN)
+    return None
+
+
+def configure_datasets(train_dataset, val_dataset, augment, seed):
+    if augment:
+        if train_dataset.geometry_mode != "intensity":
+            raise ValueError("--augment is supported only with --geometry-mode intensity.")
+        train_dataset = AugmentedDataset(train_dataset, seed)
+    return train_dataset, val_dataset
+
+
+def train_geometry(model, train_loader, val_loader, device, epochs, lr, output, *, use_scheduler=False):
     optimizer = torch.optim.Adam(model.parameters(), lr=lr)
+    scheduler = build_scheduler(optimizer, epochs, use_scheduler)
     history = []
     best_loss = math.inf
     best_dice = -math.inf
     best_loss_epoch = best_dice_epoch = None
     best_metrics = None
-    fields = ("epoch", "train_loss", "val_loss", "macro_dice", "macro_iou")
+    fields = ("epoch", "train_loss", "val_loss", "macro_dice", "macro_iou", "lr")
     with (output / "history.csv").open("w", newline="", encoding="utf-8") as file:
         writer = csv.DictWriter(file, fieldnames=fields)
         writer.writeheader()
         for epoch in range(1, epochs + 1):
+            epoch_lr = optimizer.param_groups[0]["lr"]
             train_loss, _ = run_epoch(model, train_loader, device, f"Train {epoch}/{epochs}", optimizer, **EPOCH_OPTIONS)
             val_loss, metrics = run_epoch(model, val_loader, device, f"Validation {epoch}/{epochs}", **EPOCH_OPTIONS)
             dice, iou = metrics["macro_dice"], metrics["macro_iou"]
-            row = dict(zip(fields, (epoch, train_loss, val_loss, dice, iou)))
+            row = dict(zip(fields, (epoch, train_loss, val_loss, dice, iou, epoch_lr)))
             history.append(row)
             writer.writerow(row)
             file.flush()
-            print(f"Epoch {epoch}: train loss {train_loss:.6f}, val loss {val_loss:.6f}, macro Dice {dice:.4f}, macro IoU {iou:.4f}")
+            print(f"Epoch {epoch}: train loss {train_loss:.6f}, val loss {val_loss:.6f}, macro Dice {dice:.4f}, macro IoU {iou:.4f}, lr {epoch_lr:.8g}")
             if val_loss < best_loss:
                 best_loss, best_loss_epoch = val_loss, epoch
                 torch.save(model.state_dict(), output / "best_loss.pt")
@@ -75,6 +93,8 @@ def train_geometry(model, train_loader, val_loader, device, epochs, lr, output):
                 torch.save(model.state_dict(), output / "best_dice.pt")
             save_epoch_plot(history, ("train_loss", "val_loss"), "CrossEntropyLoss", output / "loss.png")
             save_epoch_plot(history, ("macro_dice", "macro_iou"), "Score", output / "metrics.png")
+            if scheduler is not None:
+                scheduler.step()
 
     torch.save(model.state_dict(), output / "last.pt")
     (output / "best_metrics.json").write_text(
@@ -104,14 +124,20 @@ def main():
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--split", type=Path, default=REPO_ROOT / "configs/split_v1.json")
     parser.add_argument("--geometry-mode", choices=MODES, required=True)
-    parser.add_argument("--epochs", type=int, default=100)
+    parser.add_argument("--epochs", type=int, default=200)
     parser.add_argument("--batch-size", type=int, default=1)
     parser.add_argument("--lr", type=float, default=0.0002)
     parser.add_argument("--base-channels", type=int, default=16)
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--check-only", action="store_true", help="Run one training step and one validation forward.")
+    parser.add_argument("--scheduler", action="store_true", help="Enable cosine LR annealing.")
+    parser.add_argument("--augment", action="store_true", help="Augment only intensity-mode training patches.")
     args = parser.parse_args()
+    if args.augment and args.geometry_mode != "intensity":
+        parser.error("--augment is supported only with --geometry-mode intensity.")
+    if args.scheduler and args.lr < ETA_MIN:
+        parser.error(f"--lr must be at least {ETA_MIN} when using --scheduler.")
     if min(args.epochs, args.batch_size, args.base_channels) < 1:
         parser.error("--epochs, --batch-size and --base-channels must be positive.")
     if not math.isfinite(args.lr) or args.lr <= 0 or not 0 <= args.seed < 2**32:
@@ -134,20 +160,34 @@ def main():
             )
             for section in ("train", "validation")
         ]
+        datasets = configure_datasets(*datasets, args.augment, args.seed)
+        variant = {
+            (False, False): "control", (True, False): "scheduler",
+            (False, True): "augmentation", (True, True): "both",
+        }[args.scheduler, args.augment]
         channels = 1 + len(MODES[args.geometry_mode])
         model = UNet(in_channels=channels, num_classes=len(SOIL_IDS), base_channels=args.base_channels).to(device)
         print(f"{args.geometry_mode}: {len(datasets[0])} train, {len(datasets[1])} validation, {len(split['gap'])} gap")
         if args.check_only:
             optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
+            scheduler = build_scheduler(optimizer, args.epochs, args.scheduler)
             loss, _ = run_epoch(model, first_supervised_batch(datasets[0]), device, "Train check", optimizer, **EPOCH_OPTIONS)
             val_loss, metrics = run_epoch(model, first_supervised_batch(datasets[1]), device, "Validation check", **EPOCH_OPTIONS)
+            if scheduler is not None:
+                scheduler.step()
+            print(f"{variant}: learning rate after check {optimizer.param_groups[0]['lr']:.8g}")
             print(f"Train loss {loss:.6f}, val loss {val_loss:.6f}, macro Dice {metrics['macro_dice']:.4f}, macro IoU {metrics['macro_iou']:.4f}")
             return
 
         output_root = REPO_ROOT / "outputs" / "geometry"
         output_root.mkdir(parents=True, exist_ok=True)
-        output = Path(mkdtemp(prefix=f"{args.geometry_mode}_{datetime.now():%Y%m%d_%H%M%S}_", dir=output_root))
+        output = Path(mkdtemp(prefix=f"{args.geometry_mode}_{variant}_{datetime.now():%Y%m%d_%H%M%S}_", dir=output_root))
         config = vars(args) | {
+            "variant": variant,
+            "scheduler_type": "CosineAnnealingLR" if args.scheduler else None,
+            "eta_min": ETA_MIN,
+            "augmentation": args.augment,
+            "augmentation_parameters": AUGMENTATION_CONFIG,
             "config": str(args.config.resolve()), "split": str(args.split.resolve()),
             "split_sha256": split_digest(args.split), "in_channels": channels,
             "class_ids": list(SOIL_IDS), "range_m": RANGE_M, "metric_rule": METRIC_RULE,
@@ -157,7 +197,8 @@ def main():
         print(f"Run directory: {output}", flush=True)
         train_loader = DataLoader(datasets[0], batch_size=args.batch_size, shuffle=True, num_workers=0)
         val_loader = DataLoader(datasets[1], batch_size=args.batch_size, shuffle=False, num_workers=0)
-        train_geometry(model, train_loader, val_loader, device, args.epochs, args.lr, output)
+        train_geometry(model, train_loader, val_loader, device, args.epochs, args.lr, output,
+                       use_scheduler=args.scheduler)
     except (OSError, ValueError, KeyError, RuntimeError) as error:
         parser.exit(1, f"Error: {error}\n")
 

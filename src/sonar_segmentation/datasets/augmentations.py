@@ -1,0 +1,78 @@
+from dataclasses import dataclass
+
+import torch
+from torch.nn import functional as F
+from torch.utils.data import Dataset
+
+from sonar_segmentation.datasets.geometry import SOIL_IGNORE_INDEX
+
+
+PROBABILITY = 0.5
+MAX_BRIGHTNESS_DELTA = 10 / 255
+SCALE_RANGE = (0.9, 1.1)
+AUGMENTATION_CONFIG = {
+    "brightness": {"probability": PROBABILITY, "delta_range": [-MAX_BRIGHTNESS_DELTA, MAX_BRIGHTNESS_DELTA]},
+    "horizontal_flip": {"probability": PROBABILITY},
+    "vertical_scale": {"probability": PROBABILITY, "scale_range": list(SCALE_RANGE)},
+}
+
+
+@dataclass(frozen=True)
+class Augmentation:
+    vertical_scale: float | None = None
+    horizontal_flip: bool = False
+    brightness_delta: float | None = None
+
+
+def sample_augmentation(generator: torch.Generator) -> Augmentation:
+    samples = torch.rand(5, generator=generator).tolist()
+    scale = SCALE_RANGE[0] + samples[1] * (SCALE_RANGE[1] - SCALE_RANGE[0])
+    delta = (2 * samples[4] - 1) * MAX_BRIGHTNESS_DELTA
+    return Augmentation(
+        vertical_scale=scale if samples[0] < PROBABILITY else None,
+        horizontal_flip=samples[2] < PROBABILITY,
+        brightness_delta=delta if samples[3] < PROBABILITY else None,
+    )
+
+
+def apply_augmentation(image, target, params: Augmentation):
+    height, width = target.shape
+    top = bottom = 0
+    if params.vertical_scale is not None:
+        scaled_height = max(1, round(height * params.vertical_scale))
+        size = (scaled_height, width)
+        image = F.interpolate(image.unsqueeze(0), size=size, mode="bilinear", align_corners=False)[0]
+        # Nearest-exact samples the same pixel-center grid as bilinear interpolation.
+        target = F.interpolate(target[None, None].float(), size=size, mode="nearest-exact")[0, 0].to(target.dtype)
+        if scaled_height > height:
+            start = (scaled_height - height) // 2
+            image, target = image[:, start : start + height], target[start : start + height]
+        elif scaled_height < height:
+            top = (height - scaled_height) // 2
+            bottom = height - scaled_height - top
+            image = F.pad(image, (0, 0, top, bottom))
+            target = F.pad(target, (0, 0, top, bottom), value=SOIL_IGNORE_INDEX)
+
+    if params.horizontal_flip:
+        image, target = image.flip(-1), target.flip(-1)
+    if params.brightness_delta is not None:
+        image = (image + params.brightness_delta).clamp(0, 1)
+        # Keep synthetic padding black even when brightness is increased.
+        image[:, :top] = 0
+        image[:, height - bottom :] = 0
+    return image, target
+
+
+class AugmentedDataset(Dataset):
+    """Apply a fresh seeded transform on each access to a training patch."""
+
+    def __init__(self, dataset, seed: int):
+        self.dataset = dataset
+        self.generator = torch.Generator().manual_seed(seed)
+
+    def __len__(self):
+        return len(self.dataset)
+
+    def __getitem__(self, index):
+        image, target = self.dataset[index]
+        return apply_augmentation(image, target, sample_augmentation(self.generator))
