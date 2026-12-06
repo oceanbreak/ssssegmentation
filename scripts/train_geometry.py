@@ -62,6 +62,17 @@ def build_scheduler(optimizer, epochs, enabled):
     return None
 
 
+def experiment_variant(scheduler, augment):
+    return {
+        (False, False): "control", (True, False): "scheduler",
+        (False, True): "augmentation", (True, True): "scheduler_aug",
+    }[scheduler, augment]
+
+
+def run_prefix(geometry_mode, variant, timestamp):
+    return f"{geometry_mode}_{variant}_{timestamp}_"
+
+
 def configure_datasets(train_dataset, val_dataset, augment, seed, brightness_max_delta=DEFAULT_BRIGHTNESS_MAX_DELTA):
     if augment:
         train_dataset = AugmentedDataset(train_dataset, seed, brightness_max_delta)
@@ -201,10 +212,7 @@ def main():
             else:
                 datasets.append(GeometryDataset(base, args.geometry_mode))
         datasets = configure_datasets(*datasets, args.augment, args.seed, args.brightness_max_delta)
-        variant = {
-            (False, False): "control", (True, False): "scheduler",
-            (False, True): "augmentation", (True, True): "both",
-        }[args.scheduler, args.augment]
+        variant = experiment_variant(args.scheduler, args.augment)
         channels = INPUT_CHANNELS[args.geometry_mode]
         model = UNet(in_channels=channels, num_classes=len(SOIL_IDS), base_channels=args.base_channels).to(device)
         print(f"{args.geometry_mode}: {len(datasets[0])} train, {len(datasets[1])} validation, {len(split['gap'])} gap")
@@ -232,7 +240,7 @@ def main():
         if args.output is None:
             output_root = REPO_ROOT / "outputs" / "geometry"
             output_root.mkdir(parents=True, exist_ok=True)
-            output = Path(mkdtemp(prefix=f"{args.geometry_mode}_{variant}_{datetime.now():%Y%m%d_%H%M%S}_", dir=output_root))
+            output = Path(mkdtemp(prefix=run_prefix(args.geometry_mode, variant, datetime.now().strftime("%Y%m%d_%H%M%S")), dir=output_root))
         else:
             output = args.output.resolve()
             output.mkdir(parents=True, exist_ok=False)

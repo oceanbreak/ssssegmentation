@@ -144,7 +144,7 @@ def test_epoch_scheduler_and_csv_record_actual_lr(tmp_path, monkeypatch, patch, 
     ([], "control"),
     (["--scheduler"], "scheduler"),
     (["--augment"], "augmentation"),
-    (["--scheduler", "--augment"], "both"),
+    (["--scheduler", "--augment"], "scheduler_aug"),
 ])
 def test_cli_accepts_all_four_variants(tmp_path, monkeypatch, capsys, patch, flags, variant):
     class Source(list):

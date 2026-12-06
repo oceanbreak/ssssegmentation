@@ -54,10 +54,13 @@ def evaluate_checkpoint(model, dataset, selected_patches, device):
     return confusion, summarize_segmentation_counts(counts, int(ignored)), predictions
 
 
-def save_comparison(output, index, image, target, metadata, predictions):
+def save_comparison(output, index, image, target, metadata, predictions, *, camera_hints=None):
     palette = ListedColormap(CLASS_COLORS)
     norm = BoundaryNorm(np.arange(len(CLASS_COLORS) + 1) - 0.5, palette.N)
     panels = [("Sonar image", image[0], "gray"), ("Ground truth", target, palette)]
+    if camera_hints is not None:
+        palette.set_bad("#a5a5a5")
+        panels.append(("Correct camera hints (gray: unknown)", np.ma.masked_less(camera_hints, 0), palette))
     panels.extend((f"Prediction — {name}", prediction, palette) for name, prediction in predictions)
     fig, axes = plt.subplots(len(panels), 1, figsize=(12, 2.8 * len(panels)))
     try:
