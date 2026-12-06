@@ -41,13 +41,18 @@ def sample_augmentation(
     )
 
 
-def apply_augmentation(image, target, params: Augmentation):
+def apply_augmentation(image, target, params: Augmentation, *, categorical_hints=False):
     height, width = target.shape
     top = bottom = 0
     if params.vertical_scale is not None:
         scaled_height = max(1, round(height * params.vertical_scale))
         size = (scaled_height, width)
-        image = F.interpolate(image.unsqueeze(0), size=size, mode="bilinear", align_corners=False)[0]
+        continuous = image[:1] if categorical_hints else image
+        scaled = F.interpolate(continuous.unsqueeze(0), size=size, mode="bilinear", align_corners=False)[0]
+        if categorical_hints:
+            hints = F.interpolate(image[None, 1:], size=size, mode="nearest-exact")[0]
+            scaled = torch.cat((scaled, hints))
+        image = scaled
         # Nearest-exact samples the same pixel-center grid as bilinear interpolation.
         target = F.interpolate(target[None, None].float(), size=size, mode="nearest-exact")[0, 0].to(target.dtype)
         if scaled_height > height:
@@ -74,6 +79,7 @@ class AugmentedDataset(Dataset):
 
     def __init__(self, dataset, seed: int, brightness_max_delta: int = DEFAULT_BRIGHTNESS_MAX_DELTA):
         self.dataset = dataset
+        self.categorical_hints = getattr(dataset, "mode", None) == "camera_hint"
         self.brightness_max_delta = brightness_max_delta
         self.generator = torch.Generator().manual_seed(seed)
 
@@ -82,4 +88,5 @@ class AugmentedDataset(Dataset):
 
     def __getitem__(self, index):
         image, target = self.dataset[index]
-        return apply_augmentation(image, target, sample_augmentation(self.generator, self.brightness_max_delta))
+        params = sample_augmentation(self.generator, self.brightness_max_delta)
+        return apply_augmentation(image, target, params, categorical_hints=self.categorical_hints)

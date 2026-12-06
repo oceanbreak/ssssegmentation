@@ -15,6 +15,7 @@ from torch.utils.data import DataLoader
 from sonar_segmentation.datasets.augmentations import (
     DEFAULT_BRIGHTNESS_MAX_DELTA, AugmentedDataset, augmentation_config,
 )
+from sonar_segmentation.datasets.camera_hints import DEFAULT_WINDOW_PIXELS, CameraHintDataset, hint_class_map
 from sonar_segmentation.datasets.geometry import (
     MODES, RANGE_M, SOIL_IDS, SOIL_IGNORE_INDEX, GeometryDataset, original_prediction,
 )
@@ -23,15 +24,18 @@ from sonar_segmentation.datasets.split_io import load_split
 from sonar_segmentation.models.unet import UNet
 
 if __package__:
+    from .inspect_camera_hints import check_patch
     from .inspect_annotations import CLASS_NAMES, REPO_ROOT, load_paths
     from .overfit_one_patch import save_prediction
     from .train import run_epoch, save_epoch_plot
 else:
+    from inspect_camera_hints import check_patch
     from inspect_annotations import CLASS_NAMES, REPO_ROOT, load_paths
     from overfit_one_patch import save_prediction
     from train import run_epoch, save_epoch_plot
 
 
+INPUT_CHANNELS = {mode: 1 + len(channels) for mode, channels in MODES.items()} | {"camera_hint": 5}
 ETA_MIN = 0.00002
 METRIC_RULE = "global_soil_counts_exclude_absent_classes_v1"
 EPOCH_OPTIONS = {"num_classes": len(SOIL_IDS), "ignore_index": SOIL_IGNORE_INDEX}
@@ -42,6 +46,8 @@ def split_digest(path):
 
 
 def soil_metrics(metrics):
+    if "changed_soil" in metrics:
+        metrics = metrics | {"changed_soil": soil_metrics(metrics["changed_soil"])}
     return metrics | {
         "per_class": {
             str(class_id): {"name": CLASS_NAMES[class_id], **metrics["per_class"][str(class_id - 1)]}
@@ -71,15 +77,23 @@ def train_geometry(model, train_loader, val_loader, device, epochs, lr, output, 
     best_loss_epoch = best_dice_epoch = None
     best_metrics = None
     fields = ("epoch", "train_loss", "val_loss", "macro_dice", "macro_iou", "lr")
+    camera = getattr(val_loader.dataset, "mode", None) == "camera_hint"
+    validation_options = EPOCH_OPTIONS.copy()
+    if camera:
+        fields += ("changed_soil_macro_dice",)
+        validation_options["changed_targets"] = val_loader.dataset.changed_soil_targets
     with (output / "history.csv").open("w", newline="", encoding="utf-8") as file:
         writer = csv.DictWriter(file, fieldnames=fields)
         writer.writeheader()
         for epoch in range(1, epochs + 1):
             epoch_lr = optimizer.param_groups[0]["lr"]
             train_loss, _ = run_epoch(model, train_loader, device, f"Train {epoch}/{epochs}", optimizer, **EPOCH_OPTIONS)
-            val_loss, metrics = run_epoch(model, val_loader, device, f"Validation {epoch}/{epochs}", **EPOCH_OPTIONS)
+            val_loss, metrics = run_epoch(model, val_loader, device, f"Validation {epoch}/{epochs}", **validation_options)
             dice, iou = metrics["macro_dice"], metrics["macro_iou"]
             row = dict(zip(fields, (epoch, train_loss, val_loss, dice, iou, epoch_lr)))
+            if camera:
+                row["changed_soil_macro_dice"] = metrics["changed_soil_macro_dice"]
+                print_changed_soil(metrics)
             history.append(row)
             writer.writerow(row)
             file.flush()
@@ -92,7 +106,10 @@ def train_geometry(model, train_loader, val_loader, device, epochs, lr, output, 
                 best_metrics = soil_metrics(metrics)
                 torch.save(model.state_dict(), output / "best_dice.pt")
             save_epoch_plot(history, ("train_loss", "val_loss"), "CrossEntropyLoss", output / "loss.png")
-            save_epoch_plot(history, ("macro_dice", "macro_iou"), "Score", output / "metrics.png")
+            metric_fields = ("macro_dice", "macro_iou")
+            if camera:
+                metric_fields += ("changed_soil_macro_dice",)
+            save_epoch_plot(history, metric_fields, "Score", output / "metrics.png")
             if scheduler is not None:
                 scheduler.step()
 
@@ -108,7 +125,9 @@ def train_geometry(model, train_loader, val_loader, device, epochs, lr, output, 
     labels = data.base.patch_labels(0)
     with torch.inference_mode():
         prediction = model(image.unsqueeze(0).to(device)).argmax(dim=1)[0].cpu().numpy()
-    save_prediction(image[0].numpy(), labels, original_prediction(prediction, labels), output / "prediction.png")
+    visual_options = {"camera_hints": hint_class_map(image[1:].numpy())} if camera else {}
+    save_prediction(image[0].numpy(), labels, original_prediction(prediction, labels),
+                    output / "prediction.png", **visual_options)
 
 
 def first_supervised_batch(dataset, channels, height):
@@ -121,15 +140,21 @@ def first_supervised_batch(dataset, channels, height):
             raise ValueError(f"Invalid image or target in patch {index}: {tuple(image.shape)}, {tuple(target.shape)}.")
         if (target != SOIL_IGNORE_INDEX).any():
             print(f"Checked patch {index}: image {tuple(image.shape)}, target {tuple(target.shape)}")
-            return [(image.unsqueeze(0), target.unsqueeze(0))]
+            return index, [(image.unsqueeze(0), target.unsqueeze(0))]
     raise ValueError("No supervised soil pixels in this split.")
+
+
+def print_changed_soil(metrics):
+    value = metrics["changed_soil_macro_dice"]
+    print(f"Changed-soil macro Dice: {value:.4f}" if value is not None
+          else "Changed-soil macro Dice: n/a (no eligible pixels)")
 
 
 def main():
     parser = argparse.ArgumentParser(description="Train a soil-only U-Net on the existing spatial split.")
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--split", type=Path, default=REPO_ROOT / "configs/split_v1.json")
-    parser.add_argument("--geometry-mode", choices=MODES, required=True)
+    parser.add_argument("--geometry-mode", choices=INPUT_CHANNELS, required=True)
     parser.add_argument("--epochs", type=int, default=200)
     parser.add_argument("--batch-size", type=int, default=1)
     parser.add_argument("--lr", type=float, default=0.0002)
@@ -160,27 +185,44 @@ def main():
             raise ValueError(f"CUDA device {device} is unavailable.")
         split = load_split(args.split)
         image_root, mask_root, _ = load_paths(args.config)
-        datasets = [
-            GeometryDataset(
-                SonarSegmentationDataset(image_root, mask_root, patch_height=split["patch_height"],
-                                         patch_records=split[section]),
-                args.geometry_mode,
-            )
-            for section in ("train", "validation")
-        ]
+        camera = args.geometry_mode == "camera_hint"
+        datasets = []
+        for section in ("train", "validation"):
+            base = SonarSegmentationDataset(image_root, mask_root, patch_height=split["patch_height"],
+                                            patch_records=split[section])
+            if camera:
+                dataset = CameraHintDataset(base, "camera_hint")
+                if args.check_only:
+                    intensity = CameraHintDataset(base)
+                    for index in dict.fromkeys((0, len(base) - 1)):
+                        width = base.patch_labels(index).shape[1]
+                        check_patch(base, intensity, dataset, index, split["patch_height"], width)
+                datasets.append(dataset)
+            else:
+                datasets.append(GeometryDataset(base, args.geometry_mode))
         datasets = configure_datasets(*datasets, args.augment, args.seed, args.brightness_max_delta)
         variant = {
             (False, False): "control", (True, False): "scheduler",
             (False, True): "augmentation", (True, True): "both",
         }[args.scheduler, args.augment]
-        channels = 1 + len(MODES[args.geometry_mode])
+        channels = INPUT_CHANNELS[args.geometry_mode]
         model = UNet(in_channels=channels, num_classes=len(SOIL_IDS), base_channels=args.base_channels).to(device)
         print(f"{args.geometry_mode}: {len(datasets[0])} train, {len(datasets[1])} validation, {len(split['gap'])} gap")
         if args.check_only:
             optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
             scheduler = build_scheduler(optimizer, args.epochs, args.scheduler)
-            loss, _ = run_epoch(model, first_supervised_batch(datasets[0], channels, split["patch_height"]), device, "Train check", optimizer, **EPOCH_OPTIONS)
-            val_loss, metrics = run_epoch(model, first_supervised_batch(datasets[1], channels, split["patch_height"]), device, "Validation check", **EPOCH_OPTIONS)
+            height = split["patch_height"]
+            _, train_batch = first_supervised_batch(datasets[0], channels, height)
+            val_index, val_batch = first_supervised_batch(datasets[1], channels, height)
+            loss, _ = run_epoch(model, train_batch, device, "Train check", optimizer, **EPOCH_OPTIONS)
+            validation_options = EPOCH_OPTIONS.copy()
+            if camera:
+                validation_options["changed_targets"] = lambda start, targets: datasets[1].changed_soil_targets(
+                    val_index + start, targets
+                )
+            val_loss, metrics = run_epoch(model, val_batch, device, "Validation check", **validation_options)
+            if camera:
+                print_changed_soil(metrics)
             if scheduler is not None:
                 scheduler.step()
             print(f"{variant}: learning rate after check {optimizer.param_groups[0]['lr']:.8g}")
@@ -206,6 +248,8 @@ def main():
             "class_ids": list(SOIL_IDS), "range_m": RANGE_M, "metric_rule": METRIC_RULE,
             "torch_version": torch.__version__, "cuda_version": torch.version.cuda, **EPOCH_OPTIONS,
         }
+        if camera:
+            config["camera_window_pixels"] = DEFAULT_WINDOW_PIXELS
         (output / "run_config.json").write_text(json.dumps(config, indent=2, allow_nan=False) + "\n", encoding="utf-8")
         print(f"Run directory: {output}", flush=True)
         train_loader = DataLoader(datasets[0], batch_size=args.batch_size, shuffle=True, num_workers=0)

@@ -126,12 +126,12 @@ def save_patch(output, base, camera, index, section, split_index, window_pixels)
     print(f"{section}[{split_index}]: {record['image_name']} {tuple(inputs.shape)}, {inputs.dtype} · {output}")
 
 
-def check_patch(base, intensity, camera, index, patch_height):
+def check_patch(base, intensity, camera, index, patch_height, width=2400):
     old_image, _ = base[index]
     plain, target = intensity[index]
     inputs, guided_target = camera[index]
     if (
-        inputs.shape != (5, patch_height, 2400) or guided_target.shape != (patch_height, 2400)
+        inputs.shape != (5, patch_height, width) or guided_target.shape != (patch_height, width)
         or inputs.dtype != torch.float32 or guided_target.dtype != torch.int64
         or not torch.equal(plain, old_image) or not torch.equal(inputs[:1], plain)
         or not torch.equal(target, guided_target)

@@ -37,7 +37,7 @@ else:
 
 
 def run_epoch(model, loader, device, description, optimizer=None, *,
-              num_classes=NUM_CLASSES, ignore_index=IGNORE_INDEX):
+              num_classes=NUM_CLASSES, ignore_index=IGNORE_INDEX, changed_targets=None):
     """Return the pixel-weighted loss and, for validation, global metrics."""
     training = optimizer is not None
     model.train(training)
@@ -47,10 +47,22 @@ def run_epoch(model, loader, device, description, optimizer=None, *,
     ignored = 0
     counts = np.zeros((num_classes, 3), dtype=np.int64)
 
+    if changed_targets is not None:
+        if training:
+            raise ValueError("Changed-soil metrics require unaugmented validation batches.")
+        changed_counts = np.zeros_like(counts)
+        changed_ignored = 0
+        next_sample = 0
+
     with torch.inference_mode(not training), tqdm(loader, desc=description, unit="batch") as progress:
         for batch_index, (images, masks) in enumerate(progress, start=1):
             valid = int((masks != ignore_index).sum().item())
             ignored += masks.numel() - valid
+            if changed_targets is not None:
+                start_sample = next_sample
+                next_sample += len(masks)
+                if valid == 0:
+                    changed_ignored += masks.numel()
             if valid == 0:
                 continue
 
@@ -68,8 +80,16 @@ def run_epoch(model, loader, device, description, optimizer=None, *,
                 optimizer.step()
             else:
                 prediction = logits.argmax(dim=1).cpu().numpy()
-                batch_counts, _ = segmentation_counts(prediction, masks.cpu().numpy(), num_classes, ignore_index)
+                target = masks.cpu().numpy()
+                batch_counts, _ = segmentation_counts(prediction, target, num_classes, ignore_index)
                 counts += batch_counts
+                if changed_targets is not None:
+                    subset = changed_targets(start_sample, target)
+                    excluded = int(np.count_nonzero(subset == ignore_index))
+                    changed_ignored += excluded
+                    if excluded < subset.size:
+                        subset_counts, _ = segmentation_counts(prediction, subset, num_classes, ignore_index)
+                        changed_counts += subset_counts
 
             total_loss += batch_loss
             total_valid += valid
@@ -78,6 +98,10 @@ def run_epoch(model, loader, device, description, optimizer=None, *,
     if total_valid == 0:
         raise ValueError(f"{description}: no pixels outside ignore_index={ignore_index}.")
     metrics = None if training else summarize_segmentation_counts(counts, ignored)
+    if changed_targets is not None:
+        changed = summarize_segmentation_counts(changed_counts, changed_ignored)
+        metrics["changed_soil_macro_dice"] = changed["macro_dice"]
+        metrics["changed_soil"] = changed
     return total_loss / total_valid, metrics
 
 

@@ -85,7 +85,7 @@ def train_patch(
 
 
 def save_prediction(
-    image: np.ndarray, mask: np.ndarray, prediction: np.ndarray, output: Path
+    image: np.ndarray, mask: np.ndarray, prediction: np.ndarray, output: Path, *, camera_hints: np.ndarray | None = None
 ) -> None:
     palette = ListedColormap(CLASS_COLORS)
     norm = BoundaryNorm(np.arange(len(CLASS_NAMES) + 1) - 0.5, palette.N)
@@ -95,7 +95,12 @@ def save_prediction(
         for class_id, (name, color) in enumerate(zip(CLASS_NAMES, CLASS_COLORS))
     ]
 
-    fig, axes = plt.subplots(1, 4, figsize=(18, 5))
+    titles = ["Sonar patch", "Ground truth", "Prediction", "Overlay"]
+    if camera_hints is not None:
+        titles.append("Camera hints")
+        palette.set_bad("#a5a5a5")
+        legend.append(Patch(facecolor="#a5a5a5", label="Unknown hint"))
+    fig, axes = plt.subplots(1, len(titles), figsize=(18 if camera_hints is None else 22, 5))
     try:
         axes[0].imshow(image, cmap="gray", origin="upper")
         axes[1].imshow(mask, **class_style)
@@ -103,7 +108,9 @@ def save_prediction(
         axes[3].imshow(image, cmap="gray", origin="upper")
         axes[3].imshow(prediction, alpha=0.45, **class_style)
 
-        for axis, title in zip(axes, ("Sonar patch", "Ground truth", "Prediction", "Overlay")):
+        if camera_hints is not None:
+            axes[4].imshow(np.ma.masked_less(camera_hints, 0), **class_style)
+        for axis, title in zip(axes, titles):
             axis.set_title(title)
             axis.set_axis_off()
         fig.legend(handles=legend, loc="lower center", ncol=3)

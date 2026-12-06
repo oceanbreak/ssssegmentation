@@ -14,6 +14,7 @@ from matplotlib.patches import Patch
 from sonar_segmentation.datasets.augmentations import (
     DEFAULT_BRIGHTNESS_MAX_DELTA, apply_augmentation, sample_augmentation,
 )
+from sonar_segmentation.datasets.camera_hints import CameraHintDataset, hint_class_map
 from sonar_segmentation.datasets.geometry import GeometryDataset, MODES, SOIL_IDS
 from sonar_segmentation.datasets.sonar_dataset import SonarSegmentationDataset
 from sonar_segmentation.datasets.split_io import load_split
@@ -24,13 +25,14 @@ else:
     from inspect_annotations import CLASS_COLORS, CLASS_NAMES, load_paths
 
 
-def save_examples(output, image, target, examples, record, feature_names=()):
+def save_examples(output, image, target, examples, record, feature_names=(), *, camera=False):
     colors = ("#eeeeee", *(CLASS_COLORS[class_id] for class_id in SOIL_IDS))
     palette = ListedColormap(colors)
     norm = BoundaryNorm(np.arange(len(colors) + 1) - 0.5, len(colors))
     channels = ("Intensity", *feature_names)
-    fig, axes = plt.subplots(len(examples) + 1, len(channels) + 1,
-                             figsize=(4.5 * (len(channels) + 1), 2.4 * (len(examples) + 1)),
+    columns = len(channels) + 1 + int(camera)
+    fig, axes = plt.subplots(len(examples) + 1, columns,
+                             figsize=(4.0 * columns, 2.4 * (len(examples) + 1)),
                              layout="constrained")
     try:
         for index, (pixels, labels, title) in enumerate([(image, target, "Original train patch"), *examples]):
@@ -41,6 +43,10 @@ def save_examples(output, image, target, examples, record, feature_names=()):
                 axis.set_title(title if column == 0 else channel.capitalize(), fontsize=9)
                 if column == 0:
                     axis.set_xlabel(channel)
+            if camera:
+                class_map = np.maximum(hint_class_map(pixels[1:].numpy()), 0)
+                axes[index, -2].imshow(class_map, cmap=palette, norm=norm, interpolation="nearest")
+                axes[index, -2].set_title("Camera hints")
             axes[index, -1].imshow(np.where(labels.numpy() >= 0, labels.numpy() + 1, 0),
                                    cmap=palette, norm=norm, interpolation="nearest")
             axes[index, -1].set_title("Soil target")
@@ -64,7 +70,7 @@ def main():
     parser.add_argument("--examples", type=int, default=4)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--output", type=Path, default=Path("outputs/augmentation_inspection.png"))
-    parser.add_argument("--geometry-mode", choices=MODES, default="intensity")
+    parser.add_argument("--geometry-mode", choices=(*MODES, "camera_hint"), default="intensity")
     parser.add_argument("--brightness-max-delta", type=int, default=DEFAULT_BRIGHTNESS_MAX_DELTA)
     args = parser.parse_args()
     if not 0 <= args.brightness_max_delta <= 255:
@@ -81,18 +87,21 @@ def main():
         record = records[args.patch_index]
         image_root, mask_root, _ = load_paths(args.config)
         base = SonarSegmentationDataset(image_root, mask_root, patch_height=split["patch_height"], patch_records=[record])
-        image, target = GeometryDataset(base, args.geometry_mode)[0]
+        camera = args.geometry_mode == "camera_hint"
+        dataset = CameraHintDataset(base, "camera_hint") if camera else GeometryDataset(base, args.geometry_mode)
+        image, target = dataset[0]
         generator = torch.Generator().manual_seed(args.seed)
         examples = []
         for index in range(1, args.examples + 1):
             params = sample_augmentation(generator, args.brightness_max_delta)
-            pixels, labels = apply_augmentation(image, target, params)
+            pixels, labels = apply_augmentation(image, target, params, categorical_hints=camera)
             scale = "off" if params.vertical_scale is None else f"{params.vertical_scale:.3f}"
             delta = "off" if params.brightness_delta is None else f"{params.brightness_delta * 255:+.2f}/255"
             title = f"{index} · vertical scale {scale} · horizontal flip {params.horizontal_flip} · brightness {delta}"
             print(title)
             examples.append((pixels, labels, title))
-        save_examples(args.output, image, target, examples, record, MODES[args.geometry_mode])
+        names = tuple(CLASS_NAMES[class_id] for class_id in SOIL_IDS) if camera else MODES[args.geometry_mode]
+        save_examples(args.output, image, target, examples, record, names, camera=camera)
         print(f"Saved: {args.output}")
     except (OSError, ValueError, KeyError) as error:
         parser.exit(1, f"Error: {error}\n")

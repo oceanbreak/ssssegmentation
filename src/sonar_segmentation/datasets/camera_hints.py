@@ -2,7 +2,7 @@ import numpy as np
 import torch
 from torch.utils.data import Dataset
 
-from sonar_segmentation.datasets.geometry import SOIL_IDS, restored_first_return_columns, soil_target
+from sonar_segmentation.datasets.geometry import SOIL_IDS, SOIL_IGNORE_INDEX, restored_first_return_columns, soil_target
 
 
 UNKNOWN = -1
@@ -19,6 +19,15 @@ def validate_window(window_pixels):
         raise ValueError("window_pixels must be a positive integer.")
 
 
+def outward_starts(columns):
+    return np.floor(columns[:, 0]).astype(np.intp), np.ceil(columns[:, 1]).astype(np.intp)
+
+
+def hint_class_map(channels):
+    """Render four one-hot planes as original class IDs, with unknown as -1."""
+    return np.where(channels.any(axis=0), channels.argmax(axis=0) + 1, UNKNOWN)
+
+
 def labels_at_first_return(labels, columns, window_pixels=DEFAULT_WINDOW_PIXELS):
     """Vote within a row's outward window, including the first-return pixel.
 
@@ -32,8 +41,7 @@ def labels_at_first_return(labels, columns, window_pixels=DEFAULT_WINDOW_PIXELS)
         raise ValueError("Expected an image with two equally wide sides.")
     if columns.shape != (height, 2) or not np.isfinite(columns).all():
         raise ValueError("Expected two finite restored first-return columns per row.")
-    port_start = np.floor(columns[:, 0]).astype(np.intp)
-    stbd_start = np.ceil(columns[:, 1]).astype(np.intp)
+    port_start, stbd_start = outward_starts(columns)
     if ((port_start < 0) | (port_start >= half) | (stbd_start < half) | (stbd_start >= width)).any():
         raise ValueError("Expected first-return columns inside their respective sides.")
 
@@ -66,10 +74,15 @@ class CameraHintDataset(Dataset):
         validate_window(window_pixels)
         self.base = base
         self.mode = mode
+        self.window_pixels = window_pixels
         self._labels = {}
+        self._starts = {}
         if mode == "camera_hint":
             for name in dict.fromkeys(base.patch_metadata(index)["image_name"] for index in range(len(base))):
-                vectors = extract_camera_labels(base.image_labels(name), name, window_pixels)
+                labels = base.image_labels(name)
+                columns = restored_first_return_columns(labels, name)
+                vectors = labels_at_first_return(labels, columns, window_pixels)
+                self._starts[name] = outward_starts(columns)
                 for vector in vectors:
                     vector.setflags(write=False)
                 self._labels[name] = vectors
@@ -86,6 +99,31 @@ class CameraHintDataset(Dataset):
         start, end = record["y_start"], record["y_end"]
         port, starboard = self.image_hints(record["image_name"])
         return port[start:end], starboard[start:end]
+
+    def changed_soil_targets(self, start_index, targets):
+        """Mask an ordered validation batch down to changed soils outside the hint window."""
+        filtered = np.full_like(targets, SOIL_IGNORE_INDEX)
+        for offset, target in enumerate(targets):
+            index = start_index + offset
+            record = self.base.patch_metadata(index)
+            rows = slice(record["y_start"], record["y_end"])
+            port, starboard = self.patch_hints(index)
+            port_starts, stbd_starts = self._starts[record["image_name"]]
+            half = target.shape[1] // 2
+            for side, hints, starts, direction in (
+                (slice(0, half), port, port_starts[rows], -1),
+                (slice(half, target.shape[1]), starboard, stbd_starts[rows], 1),
+            ):
+                labels = target[:, side]
+                columns = np.arange(side.start, side.stop)
+                distance = direction * (columns - starts[:, None])
+                in_window = (distance >= 0) & (distance < self.window_pixels)
+                include = (
+                    (labels >= 0) & (labels < len(SOIL_IDS)) & (hints[:, None] != UNKNOWN)
+                    & (labels != hints[:, None] - 1) & ~in_window
+                )
+                np.copyto(filtered[offset, :, side], labels, where=include)
+        return filtered
 
     def __getitem__(self, index):
         image, labels = self.base[index]
