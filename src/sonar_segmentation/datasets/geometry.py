@@ -87,6 +87,15 @@ def interpolate_boundaries(
     return restored
 
 
+def restored_first_return_columns(labels: np.ndarray, image_name: str) -> np.ndarray:
+    """Detect and restore boundaries before selecting any patch rows."""
+    detected = np.empty((len(labels), 2), dtype=np.float32)
+    for start in range(0, len(labels), 512):
+        section = slice(start, start + 512)
+        detected[section] = first_return_columns(labels[section] == 0)
+    return interpolate_boundaries(detected, image_name)
+
+
 def ranges_from_columns(columns: np.ndarray, width: int) -> np.ndarray:
     half = width // 2
     return np.abs(columns - (half - 0.5)) * (RANGE_M / half)
@@ -129,11 +138,7 @@ class GeometryDataset(Dataset):
                 name = metadata["image_name"]
                 if name not in ranges_by_image:
                     labels = base.image_labels(name)
-                    detected = np.empty((len(labels), 2), dtype=np.float32)
-                    for start in range(0, len(labels), 512):
-                        section = slice(start, start + 512)
-                        detected[section] = first_return_columns(labels[section] == 0)
-                    restored = interpolate_boundaries(detected, name)
+                    restored = restored_first_return_columns(labels, name)
                     ranges_by_image[name] = ranges_from_columns(restored, labels.shape[1])
                 self.heights.append(ranges_by_image[name][metadata["y_start"]:metadata["y_end"]])
 
