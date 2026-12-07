@@ -9,6 +9,9 @@ description = "Semantic segmentation experiments for side-scan sonar imagery"
 readme = "README.md"
 dependencies = ["numpy", "Pillow", "matplotlib", "torch", "tqdm"]
 
+[project.optional-dependencies]
+busi = ["datasets>=3"]
+
 [tool.setuptools.packages.find]
 where = ["src"]
 namespaces = false

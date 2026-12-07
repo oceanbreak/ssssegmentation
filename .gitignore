@@ -29,3 +29,8 @@ dist/
 
 # Локальные пути к датасету
 /configs/paths.toml
+
+# BUSI mirrors, local caches and prepared ultrasound files
+/Dataset_BUSI_with_GT/
+/busi_cache/
+/busi_prepared/
